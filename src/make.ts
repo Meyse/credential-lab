@@ -42,6 +42,12 @@ export function pickEncryptAddress(addresses: string[]): string {
   return sapling;
 }
 
+/** A response encryption address must be a Sapling address (`zs1…`), also when the caller passes one. */
+export function assertSaplingAddress(address: string): string {
+  if (!/^zs1[0-9a-z]+$/.test(address)) throw new Error("encryptTo must be a Sapling address (zs1…).");
+  return address;
+}
+
 export type OfferInput = {
   template: string; issuer?: string; recipient: string; values?: Record<string, string>;
   issueDate?: string; expiryDate?: string; badCase?: BadCase;
@@ -50,6 +56,8 @@ export type Manifest = {
   id: string; type: "offer" | "ask"; template: string; badCase: BadCase; expected: { pass: boolean; reason?: string };
   issuer: string; recipient?: string; dataUrl?: string; dataHash?: string; deeplink: string; createdAt: number;
   leafCount?: number; packetBytes?: number; deeplinkChars: number;
+  /** Set when the manifest is read: the directory it was read from. `check` requires it to equal `id`. */
+  dir?: string;
   /** Requests only: request type, data type, and whether today's wallet validator accepts the variant. */
   requestType?: UserDataAsk["requestType"]; dataType?: UserDataAsk["dataType"]; walletAccepts?: boolean;
 };
@@ -125,7 +133,7 @@ export async function makeAsk(input: AskInput) {
   const signer = await resolveId(input.signer || t.defaultSigner);
   const keys = askKeys(t.id, dataType);
   const ask: UserDataAsk = { requestType, dataType, keys: keys.search, ...(keys.requested.length ? { requestedKeys: keys.requested } : {}) };
-  const encryptTo = input.encryptTo || pickEncryptAddress(await rpc<string[]>("z_listaddresses"));
+  const encryptTo = input.encryptTo ? assertSaplingAddress(input.encryptTo) : pickEncryptAddress(await rpc<string[]>("z_listaddresses"));
   const request = await signRequest(userDataDetails(ask), signer.address, { encryptTo });
   const id = `${t.id}-${requestType.toLowerCase()}-${dataType.toLowerCase().replace("_data", "")}-${randomBytes(4).toString("hex")}`;
   return writeOutput({
@@ -136,7 +144,7 @@ export async function makeAsk(input: AskInput) {
 
 export function readManifest(id: string): Manifest {
   if (!/^[a-z0-9-]+$/.test(id)) throw new Error("bad id");
-  return JSON.parse(fs.readFileSync(path.join(OUT_DIR, id, "manifest.json"), "utf8"));
+  return { ...JSON.parse(fs.readFileSync(path.join(OUT_DIR, id, "manifest.json"), "utf8")), dir: id };
 }
 export function readHostedHex(id: string): string | null {
   if (!/^[a-z0-9-]+$/.test(id)) return null;

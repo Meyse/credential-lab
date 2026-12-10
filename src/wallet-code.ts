@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import ts from "typescript";
 
-export const WALLET = process.env.WALLET_DIR || path.join(os.homedir(), "dev", "valu-wallet");
+export const WALLET = path.resolve(process.env.WALLET_DIR || path.join(os.homedir(), "dev", "valu-wallet"));
 export const walletRequire = createRequire(path.join(WALLET, "package.json"));
 
 const cache = new Map<string, any>();

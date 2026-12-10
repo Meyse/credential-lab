@@ -30,7 +30,8 @@ const readBody = (req: http.IncomingMessage) => new Promise<any>((resolve, rejec
 export function refuseCaller(req: http.IncomingMessage, api: boolean): string | null {
   if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "")) return "local only";
   const port = req.socket.localPort;
-  const hosts = [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`];
+  const names = ["127.0.0.1", "localhost", "[::1]"];
+  const hosts = names.flatMap((n) => (port === 80 ? [n, `${n}:80`] : [`${n}:${port}`]));
   if (!hosts.includes(req.headers.host ?? "")) return "foreign Host header";
   if (!api) return null;
   const origin = req.headers.origin;
@@ -51,6 +52,8 @@ export async function handler(req: http.IncomingMessage, res: http.ServerRespons
       res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
       return void res.end(hex);
     }
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
     const refused = refuseCaller(req, url.pathname.startsWith("/api/") || req.method !== "GET");
     if (refused) return json(res, 403, { error: refused });
     if (req.method === "GET" && url.pathname === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); return void res.end(page()); }

@@ -19,22 +19,32 @@ const V = "src/utils/deeplink/validator";
  * offer, the wallet's own MMR leaf-hash check on the hosted attestation. Returns "accept" or "reject: <why>".
  */
 function walletVerdict(old: any, m: Manifest): string {
+  // A validator file that cannot be read or loaded is a failure of the check, never a verdict: this throws to the caller.
+  const grouping = loadWalletFile(`${V}/allowedGenericRequestGroupings`);
+  const userData = loadWalletFile(`${V}/userDataRequestValidator`);
+  const dataPacket = loadWalletFile(`${V}/dataPacketRequestValidator`);
+  const auth = loadWalletFile(`${V}/authenticationRequestValidator`);
+  const mmrCheck = loadWalletFile("src/utils/attestations/validateMmr");
   try {
-    loadWalletFile(`${V}/allowedGenericRequestGroupings`).validateGenericRequestGroupings(old.details);
+    grouping.validateGenericRequestGroupings(old.details);
     old.details.forEach((d: any, i: number) => {
-      if (d instanceof OLD.UserDataRequestOrdinalVDXFObject) loadWalletFile(`${V}/userDataRequestValidator`).validateUserDataRequestVDXFObject(old, i);
-      else if (d instanceof OLD.DataPacketRequestOrdinalVDXFObject) loadWalletFile(`${V}/dataPacketRequestValidator`).validateDataPacketRequestVDXFObject(old, i);
-      else if (d instanceof OLD.AuthenticationRequestOrdinalVDXFObject) loadWalletFile(`${V}/authenticationRequestValidator`).validateAuthenticationRequestVDXFObject(old, i);
+      if (d instanceof OLD.UserDataRequestOrdinalVDXFObject) userData.validateUserDataRequestVDXFObject(old, i);
+      else if (d instanceof OLD.DataPacketRequestOrdinalVDXFObject) dataPacket.validateDataPacketRequestVDXFObject(old, i);
+      else if (d instanceof OLD.AuthenticationRequestOrdinalVDXFObject) auth.validateAuthenticationRequestVDXFObject(old, i);
       else throw new Error(`no wallet validator run for detail ${i}`);
     });
     if (m.type === "offer") {
       const hex = readHostedHex(m.id);
       if (!hex) throw new Error("hosted data missing");
       const { mmr } = decodePacket(Buffer.from(hex, "hex"), OLD);
-      if (!loadWalletFile("src/utils/attestations/validateMmr").validateMMRfromMmrDatadescriptor(mmr)) throw new Error("wallet validateMmr: root mismatch");
+      if (!mmrCheck.validateMMRfromMmrDatadescriptor(mmr)) throw new Error("wallet validateMmr: root mismatch");
     }
     return "accept";
-  } catch (e) { return `reject: ${(e as Error).message}`; }
+  } catch (e) {
+    // A crash inside a validator (bug, missing function) is a run error, not a rejection.
+    if (e instanceof TypeError || e instanceof ReferenceError || e instanceof SyntaxError) throw new Error(`wallet validator failed to run: ${e.message}`);
+    return `reject: ${(e as Error).message}`;
+  }
 }
 
 function lockPin(name: string): string {

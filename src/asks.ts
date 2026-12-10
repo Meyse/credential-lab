@@ -46,10 +46,13 @@ export function askKeys(id: string, dataType: UserDataAsk["dataType"]): { search
   return { search: a.search.map(keyId), requested: dataType === "PARTIAL_DATA" ? a.partial.map(keyId) : [] };
 }
 
-/** Keys of a request that its matching credential does not contain. Empty when the request can be answered. */
-export function askKeyProblems(id: string, search: string[], requested: string[]): string[] {
+/**
+ * Keys of a request that its matching credential does not contain. Empty when the request can be answered.
+ * `leafKeys` are the keys of the saved credential (`check` passes them); without them the template's default leaves are used.
+ */
+export function askKeyProblems(id: string, search: string[], requested: string[], leafKeys?: Iterable<string>): string[] {
   const t = getTemplate(getAsk(id).matches);
   const leaves = buildLeaves({ template: t, fields: t.fields, issuer: { address: "", fqn: "" }, recipientLeaf: "", issueDate: "", expiryDate: "", visuals: DEFAULT_VISUALS[t.id] }, "");
-  const have = new Set(leaves.map((l) => l.key));
+  const have = new Set(leafKeys ?? leaves.map((l) => l.key));
   return [...search.map((k) => ["search", k]), ...requested.map((k) => ["requested", k])].filter(([, k]) => !have.has(k)).map(([kind, k]) => `${kind} key ${k} is not in ${t.id}`);
 }

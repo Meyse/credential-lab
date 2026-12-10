@@ -1,7 +1,7 @@
 import http from "node:http";
 import net from "node:net";
 import { afterAll, describe, expect, it } from "vitest";
-import { handler } from "../src/server.js";
+import { handler, refuseCaller } from "../src/server.js";
 
 const server = http.createServer(handler);
 await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
@@ -22,6 +22,18 @@ describe("server guards", () => {
   it("refuses a request with a foreign Host header (DNS rebinding)", async () => {
     const r = await raw("GET /api/options HTTP/1.1\r\nHost: evil.example");
     expect(r).toMatch(/^HTTP\/1.1 403/);
+  });
+  it("forbids framing the management page", async () => {
+    const r = await fetch(`http://127.0.0.1:${port}/`);
+    expect(r.headers.get("x-frame-options")).toBe("DENY");
+    expect(r.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+  });
+  it("on port 80 the loopback Host has no port suffix", () => {
+    const fake = (host: string, p: number) => ({ socket: { remoteAddress: "127.0.0.1", localPort: p }, headers: { host } }) as any;
+    expect(refuseCaller(fake("127.0.0.1", 80), false)).toBeNull();
+    expect(refuseCaller(fake("localhost:80", 80), false)).toBeNull();
+    expect(refuseCaller(fake("127.0.0.1", 8790), false)).toBe("foreign Host header");
+    expect(refuseCaller(fake("127.0.0.1:8790", 8790), false)).toBeNull();
   });
   it("answers a malformed request target with 400 and keeps running (finding 4)", async () => {
     expect(await raw("GET // HTTP/1.1")).toMatch(/^HTTP\/1.1 400/);

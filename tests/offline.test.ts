@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { GenericRequest, DataPacketRequestOrdinalVDXFObject, AuthenticationRequestOrdinalVDXFObject } from "verus-typescript-primitives";
 import { buildLeaves, decodePacket, encodePacket, leafHashProblems, sha256 } from "../src/attestation.js";
 import { ASKS, askKeyProblems, askKeys } from "../src/asks.js";
-import { judge } from "../src/check.js";
-import { parseBadCase, pickEncryptAddress, wrongRecipientFor } from "../src/make.js";
+import http from "node:http";
+import { checkManifest, fetchHosted, isConnectionRefused, judge } from "../src/check.js";
+import { assertSaplingAddress, parseBadCase, pickEncryptAddress, wrongRecipientFor } from "../src/make.js";
 import { keyId } from "../src/keys.js";
 import { credentialOfferDetails } from "../src/request.js";
 import { getTemplate, TEMPLATES } from "../src/templates.js";
@@ -120,5 +121,43 @@ describe("check verdict (finding 8a)", () => {
     expect(judge(["expired", "qr-mismatch"], { pass: false, reason: "expired" })).toBe(false);
     expect(judge(["verifier-error:daemon"], { pass: false, reason: "credential-signature-invalid" })).toBe(false);
     expect(judge([], { pass: true })).toBe(true);
+  });
+});
+
+describe("review fixes", () => {
+  it("a request key missing from the saved credential is a problem, even when the default template has it", () => {
+    const k = askKeys("first-last-name", "FULL_DATA");
+    const t = getTemplate("uk-passport");
+    const saved = buildLeaves({ template: t, fields: t.fields.filter((f) => f.ref !== "IDENTITY_LASTNAME"), issuer: { address: "a", fqn: "a@" }, recipientLeaf: "x", issueDate: "", expiryDate: "", visuals: DEFAULT_VISUALS["uk-passport"] }, "id").map((l) => l.key);
+    expect(askKeyProblems("first-last-name", k.search, k.requested, saved)).toEqual([`search key ${keyId("IDENTITY_LASTNAME")} is not in uk-passport`]);
+  });
+  it("a cleared field is not a leaf, so only the saved credential can tell", () => {
+    const t = getTemplate("uk-passport");
+    const keys = buildLeaves({ template: t, fields: t.fields.map((f) => (f.ref === "IDENTITY_LASTNAME" ? { ...f, value: "" } : f)), issuer: { address: "a", fqn: "a@" }, recipientLeaf: "x", issueDate: "", expiryDate: "", visuals: DEFAULT_VISUALS[t.id] }, "id").map((l) => l.key);
+    expect(keys).not.toContain(keyId("IDENTITY_LASTNAME"));
+  });
+  it("an explicit encryptTo must be a Sapling address", () => {
+    expect(() => assertSaplingAddress("RAddr123")).toThrow(/Sapling/);
+    expect(() => assertSaplingAddress("zs1abc; x")).toThrow(/Sapling/);
+    expect(assertSaplingAddress("zs1abc")).toBe("zs1abc");
+  });
+  it("only a complete HTTP 200 answer passes the download; a timeout never reads the local copy", async () => {
+    let status = 200;
+    const srv = http.createServer((_q, r) => { r.writeHead(status); r.end("00ff"); });
+    await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${(srv.address() as any).port}/data/x`;
+    const m: any = { id: "x", dataUrl: url };
+    try {
+      let reasons: string[] = []; expect((await fetchHosted(url, m, reasons, []))?.toString("hex")).toBe("00ff"); expect(reasons).toEqual([]);
+      for (status of [206, 404]) { reasons = []; expect(await fetchHosted(url, m, reasons, [])).toBeNull(); expect(reasons).toEqual(["data-download-failed"]); }
+    } finally { srv.close(); }
+    expect(isConnectionRefused(Object.assign(new Error("x"), { cause: { code: "ECONNREFUSED" } }))).toBe(true);
+    expect(isConnectionRefused(new DOMException("timed out", "TimeoutError"))).toBe(false);
+  });
+  it("a manifest whose id is not its directory name, or not a valid id, fails check before any path use", async () => {
+    for (const [id, dir] of [["../../etc", "../../etc"], ["a-b", "c-d"], ["a-b", undefined]] as const) {
+      const r = await checkManifest({ id, dir, type: "offer", template: "humanpass", badCase: "none", expected: { pass: true }, issuer: "i", deeplink: "x", createdAt: 0, deeplinkChars: 1 } as any);
+      expect(r.reasons).toEqual(["manifest-id-invalid"]);
+    }
   });
 });

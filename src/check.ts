@@ -6,11 +6,11 @@ import {
   AuthenticationRequestOrdinalVDXFObject, CrossChainDataRefKey, DataPacketRequestOrdinalVDXFObject, GenericRequest,
   RecipientConstraint, UserDataRequestOrdinalVDXFObject, VdxfUniValue,
 } from "verus-typescript-primitives";
-import { askKeyProblems } from "./asks.js";
+import { askKeyProblems, getAsk } from "./asks.js";
 import { OUT_DIR, VRSCTEST_SYSTEM_ID } from "./config.js";
 import { decodePacket, EXPIRY_KEY, leafHashProblems, RECIPIENT_KEY, sha256 } from "./attestation.js";
 import { DERIVED_KEYS, keyId, TEST_NAMESPACE } from "./keys.js";
-import { readHostedHex, type Manifest } from "./make.js";
+import { listManifests, readHostedHex, type Manifest } from "./make.js";
 import { PASS_KIND_KEY, parseAttestationType } from "./pass-format.js";
 import { rpc, verusIdClient } from "./rpc.js";
 
@@ -44,23 +44,43 @@ async function verifyRequestSignature(req: GenericRequest, reasons: string[], no
  * Only when the tool's own server is not running (connection refused) and the URL is the manifest's
  * own data URL does it read the local copy instead.
  */
-async function fetchHosted(url: string, m: Manifest, reasons: string[], notes: string[]): Promise<Buffer | null> {
+export async function fetchHosted(url: string, m: Manifest, reasons: string[], notes: string[]): Promise<Buffer | null> {
   if (url !== m.dataUrl) { reasons.push("data-url-mismatch"); return null; }
   let res: Response;
   try { res = await fetch(url, { signal: AbortSignal.timeout(5000) }); }
-  catch {
+  catch (e) {
+    if (!isConnectionRefused(e)) { reasons.push("data-download-failed"); notes.push(`data download failed: ${(e as Error).message} (a timeout or network error never reads the local copy)`); return null; }
     const hex = readHostedHex(m.id);
     if (!hex) { reasons.push("data-download-failed"); return null; }
     notes.push("data read from local copy (server not reached)");
     return Buffer.from(hex.trim(), "hex");
   }
-  if (!res.ok) { reasons.push("data-download-failed"); notes.push(`data URL answered HTTP ${res.status}`); return null; }
-  notes.push("data fetched over HTTP");
-  return Buffer.from((await res.text()).trim(), "hex");
+  if (res.status !== 200) { reasons.push("data-download-failed"); notes.push(`data URL answered HTTP ${res.status}, only a complete 200 answer passes`); return null; }
+  try {
+    const body = (await res.text()).trim();
+    notes.push("data fetched over HTTP");
+    return Buffer.from(body, "hex");
+  } catch (e) { reasons.push("data-download-failed"); notes.push(`data body not complete: ${(e as Error).message}`); return null; }
+}
+
+/** Only a refused connection (the tool's own server is not running) may fall back to the local copy. */
+export function isConnectionRefused(e: unknown): boolean {
+  const code = (e as any)?.cause?.code ?? (e as any)?.code;
+  return code === "ECONNREFUSED";
+}
+
+/** Keys of the newest good saved credential or pass of a template (the one a request is paired with), or null when none is saved. */
+function pairedCredentialKeys(templateId: string): string[] | null {
+  const m = listManifests().filter((x) => x.type === "offer" && x.template === templateId && x.badCase === "none").pop();
+  const hex = m && readHostedHex(m.id);
+  if (!hex) return null;
+  try { return decodePacket(Buffer.from(hex.trim(), "hex")).leaves.map((l) => l.key); } catch { return null; }
 }
 
 /** deeplink.txt and the decoded qr.png must both equal the manifest's deeplink. */
-function checkFiles(m: Manifest, reasons: string[]) {
+function checkFiles(m: Manifest, reasons: string[]): boolean {
+  // The id becomes a path: it must match the id pattern and equal the directory the manifest was read from.
+  if (typeof m.id !== "string" || !/^[a-z0-9-]+$/.test(m.id) || m.dir !== m.id) { reasons.push("manifest-id-invalid"); return false; }
   const dir = path.join(OUT_DIR, m.id);
   const file = path.join(dir, "deeplink.txt");
   if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== m.deeplink) reasons.push("deeplink-file-mismatch");
@@ -70,6 +90,7 @@ function checkFiles(m: Manifest, reasons: string[]) {
     text = jsQR(new Uint8ClampedArray(png.data), png.width, png.height)?.data;
   } catch { /* unreadable PNG */ }
   if (text !== m.deeplink) reasons.push("qr-mismatch");
+  return true;
 }
 
 /** Recomputes the MMR root from the hosted leaf bytes and salts with daemon signdata (a free signature, no transaction). */
@@ -86,7 +107,7 @@ export async function checkManifest(m: Manifest): Promise<CheckResult> {
     const pass = reasons.length === 0;
     return { id: m.id, badCase: m.badCase, pass, reasons, notes, expected: m.expected, asExpected: judge(reasons, m.expected) };
   };
-  checkFiles(m, reasons);
+  if (!checkFiles(m, reasons)) return done();
   let req: GenericRequest;
   try { req = GenericRequest.fromWalletDeeplinkUri(m.deeplink); } catch (e) { reasons.push("deeplink-unparseable"); return done(); }
   if (!req.isTestnet()) reasons.push("not-testnet");
@@ -99,10 +120,12 @@ export async function checkManifest(m: Manifest): Promise<CheckResult> {
     const search = d.data.searchDataKey.map((e) => Object.keys(e)[0]);
     const requested = d.data.hasRequestedKeys() ? d.data.requestedKeys ?? [] : [];
     notes.push(`UserDataRequest requestType=${d.data.requestType.toString()} dataType=${d.data.dataType.toString()} search=${search.length} requested=${requested.length} walletAccepts=${m.walletAccepts}`);
-    const problems = askKeyProblems(m.template, search, requested);
+    const paired = pairedCredentialKeys(getAsk(m.template).matches);
+    const problems = paired ? askKeyProblems(m.template, search, requested, paired) : [`no saved ${getAsk(m.template).matches} credential to pair with`];
     if (problems.length) { reasons.push("ask-keys-not-in-credential"); notes.push(...problems); }
     if (d.data.dataType.eqn(2) && requested.length === 0) reasons.push("partial-request-without-keys");
     if (!req.hasEncryptResponseToAddress() || !req.encryptResponseToAddress) reasons.push("no-encrypt-address");
+    else if (!/^zs1[0-9a-z]+$/.test(req.encryptResponseToAddress.toAddressString())) reasons.push("encrypt-address-not-sapling");
     return done();
   }
 

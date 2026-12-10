@@ -261,3 +261,7 @@ an HTTPS tunnel or proxy in front of `/data/` only, and set `PUBLIC_ORIGIN` to i
 pinned to full commit hashes (the remote heads on 2026-12-10) in `package.json`
 and in the `pnpm-workspace.yaml` overrides. Run `pnpm pins` to see if a pin is
 behind the remote head.
+
+## Known limits
+
+- The VRSCTEST chain check is cached for the life of the process (one `getinfo` per run). A daemon swapped for another chain while the server runs is not noticed until restart.
