@@ -24,7 +24,8 @@
   .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   input, select, textarea { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
   textarea { font: 12px/1.4 ui-monospace, "SF Mono", Menlo, monospace; resize: vertical; }
-  .fields { display: grid; gap: 10px; margin: 4px 0 16px; }
+  .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px 12px; margin: 6px 0 22px; }
+  .section { font-size: 13px; font-weight: 600; color: var(--text); margin: 8px 0 4px; }
   .field .key { font: 11px ui-monospace, "SF Mono", Menlo, monospace; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
   .cases { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px 12px; margin-bottom: 16px; }
   .cases label { display: flex; gap: 6px; align-items: center; color: var(--text); font-size: 14px; margin: 0; }
@@ -61,9 +62,9 @@
         <div class="row"><label for="issue">Issue date</label><input id="issue" type="date"></div>
         <div class="row"><label for="expiry">Expiry date</label><input id="expiry" type="date"></div>
       </div>
-      <label>Fields</label>
+      <div class="section">Fields</div>
       <div class="fields" id="fields"></div>
-      <label>Case</label>
+      <div class="section">Case</div>
       <div class="cases" id="cases"></div>
       <button class="primary" type="submit" id="make-offer">Make credential</button>
       <div class="status" id="offer-status"></div>
@@ -86,7 +87,7 @@
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
-const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const el = (tag, { dataset, ...props } = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); Object.assign(e.dataset, dataset || {}); e.append(...kids); return e; };
 let options;
 const today = () => new Date().toISOString().slice(0, 10);
 const addYears = (n) => { const d = new Date(); d.setFullYear(d.getFullYear() + n); d.setDate(d.getDate() - 1); return d.toISOString().slice(0, 10); };
@@ -161,7 +162,7 @@ document.querySelectorAll(".tabs button").forEach((b) => (b.onclick = () => {
   $("recipient").value = options.defaultRecipient;
   $("cases").replaceChildren(...options.badCases.map((c, i) => el("label", {},
     el("input", { type: "radio", name: "case", value: c.id, checked: i === 0 }),
-    c.id === "none" ? "Good" : c.id.replace(/-/g, " "))));
+    c.id === "none" ? "Good" : c.id[0].toUpperCase() + c.id.slice(1).replace(/-/g, " "))));
   $("ask").replaceChildren(...options.asks.map((a) => el("option", { value: a.id, textContent: a.title })));
   $("ask").onchange = () => { const a = options.asks.find((x) => x.id === $("ask").value); fillIdentities($("signer"), a.defaultSigner); $("datatype").value = a.ask.dataType; };
   $("ask").onchange();
