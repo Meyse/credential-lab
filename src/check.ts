@@ -78,8 +78,8 @@ export async function checkManifest(m: Manifest): Promise<CheckResult> {
   const bytes = await fetchHosted(ref.url, m.id, notes);
   if (!bytes) { reasons.push("data-unavailable"); return done(); }
   const actual = sha256(bytes);
-  if (!actual.equals(ref.data_hash)) reasons.push("data-hash-mismatch");
-  notes.push(`data hash: url=${Buffer.from(ref.data_hash).toString("hex").slice(0, 16)}… recomputed=${actual.toString("hex").slice(0, 16)}…`);
+  if (!actual.equals((ref.dataHash ?? ref.data_hash))) reasons.push("data-hash-mismatch");
+  notes.push(`data hash: url=${Buffer.from((ref.dataHash ?? ref.data_hash)).toString("hex").slice(0, 16)}… recomputed=${actual.toString("hex").slice(0, 16)}…`);
 
   const decoded = decodePacket(bytes);
   const sig = decoded.signature;

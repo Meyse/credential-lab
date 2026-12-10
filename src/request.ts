@@ -15,7 +15,7 @@ export const newRequestId = (prefix: string) =>
 
 /** The signable object Valu's "Create Attestation" tab makes: DataDescriptor{ VdxfUniValue{ CrossChainDataRef(URLRef url+hash) } }. */
 export function urlDescriptor(url: string, dataHash: Buffer): DataDescriptor {
-  const ref = new URLRef({ version: URLRef.LAST_VERSION, flags: URLRef.FLAG_HAS_HASH, url, data_hash: dataHash } as any);
+  const ref = new URLRef({ version: URLRef.LAST_VERSION, flags: URLRef.FLAG_HAS_HASH, url, dataHash } as any);
   const uni = new VdxfUniValue({ values: [{ [CrossChainDataRefKey.vdxfid]: new CrossChainDataRef(ref) }] as any });
   return DataDescriptor.fromJson({ version: 1, objectdata: uni.toBuffer().toString("hex") } as any);
 }

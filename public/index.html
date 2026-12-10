@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Credential Lab</title>
+<style>
+  :root { --bg: #f6f6f4; --card: #fff; --text: #1c1c1f; --muted: #6b6b70; --line: #e2e2de; --accent: #1c1c1f; --ok: #1f7a4d; --bad: #b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #151517; --card: #1e1e21; --text: #ececee; --muted: #9a9aa0; --line: #313136; --accent: #ececee; --ok: #6fcf97; --bad: #ff8a80; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1040px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 0 0 16px; }
+  p.lead { color: var(--muted); margin: 0 0 24px; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+  .tabs button { border: 1px solid var(--line); background: transparent; color: var(--text); padding: 8px 14px; border-radius: 999px; font: inherit; cursor: pointer; }
+  .tabs button[aria-selected="true"] { background: var(--card); border-color: var(--accent); }
+  .grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+  @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 0 0 4px; }
+  .row { margin-bottom: 14px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  input, select, textarea { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  textarea { font: 12px/1.4 ui-monospace, "SF Mono", Menlo, monospace; resize: vertical; }
+  .fields { display: grid; gap: 10px; margin: 4px 0 16px; }
+  .field .key { font: 11px ui-monospace, "SF Mono", Menlo, monospace; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+  .cases { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px 12px; margin-bottom: 16px; }
+  .cases label { display: flex; gap: 6px; align-items: center; color: var(--text); font-size: 14px; margin: 0; }
+  .cases input { width: auto; }
+  button.primary { background: var(--accent); color: var(--bg); border: 0; border-radius: 8px; padding: 10px 16px; font: inherit; font-weight: 600; cursor: pointer; }
+  button.secondary { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font: inherit; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  .result img { width: 100%; max-width: 320px; image-rendering: pixelated; background: #fff; border-radius: 8px; display: block; margin: 0 auto 12px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .actions { display: flex; gap: 8px; margin: 8px 0 12px; flex-wrap: wrap; }
+  .status { font-size: 14px; margin-top: 8px; min-height: 20px; }
+  .status.ok { color: var(--ok); } .status.bad { color: var(--bad); }
+  ul.notes { margin: 6px 0 0; padding-left: 18px; font-size: 13px; color: var(--muted); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Credential Lab</h1>
+  <p class="lead">Signed VRSCTEST test credentials, passes and data requests as a QR code and a <code>verus://</code> deeplink. Test data only.</p>
+  <div class="tabs" role="tablist">
+    <button role="tab" aria-selected="true" data-tab="offer">Credential or pass</button>
+    <button role="tab" aria-selected="false" data-tab="ask">Data request</button>
+  </div>
+
+  <section id="tab-offer" class="grid">
+    <form class="card" id="offer-form">
+      <div class="row"><label for="template">Template</label><select id="template"></select></div>
+      <div class="two">
+        <div class="row"><label for="issuer">Issuer identity</label><select id="issuer"></select></div>
+        <div class="row"><label for="recipient">Recipient identity</label><input id="recipient" autocomplete="off" spellcheck="false"></div>
+      </div>
+      <div class="two">
+        <div class="row"><label for="issue">Issue date</label><input id="issue" type="date"></div>
+        <div class="row"><label for="expiry">Expiry date</label><input id="expiry" type="date"></div>
+      </div>
+      <label>Fields</label>
+      <div class="fields" id="fields"></div>
+      <label>Case</label>
+      <div class="cases" id="cases"></div>
+      <button class="primary" type="submit" id="make-offer">Make credential</button>
+      <div class="status" id="offer-status"></div>
+    </form>
+    <div class="card result" id="offer-result" hidden></div>
+  </section>
+
+  <section id="tab-ask" class="grid" hidden>
+    <form class="card" id="ask-form">
+      <div class="row"><label for="ask">Request</label><select id="ask"></select></div>
+      <div class="two">
+        <div class="row"><label for="signer">Requesting identity</label><select id="signer"></select></div>
+        <div class="row"><label for="datatype">Data type</label><select id="datatype"><option value="PARTIAL_DATA">Partial data</option><option value="FULL_DATA">Full data</option></select></div>
+      </div>
+      <button class="primary" type="submit">Make request</button>
+      <div class="status" id="ask-status"></div>
+    </form>
+    <div class="card result" id="ask-result" hidden></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+let options;
+const today = () => new Date().toISOString().slice(0, 10);
+const addYears = (n) => { const d = new Date(); d.setFullYear(d.getFullYear() + n); d.setDate(d.getDate() - 1); return d.toISOString().slice(0, 10); };
+
+function fillIdentities(select, selected) {
+  select.replaceChildren(...options.identities.map((i) => el("option", { value: i.address, textContent: `${i.name}@  ${i.address}`, selected: i.address === selected })));
+}
+function renderTemplate() {
+  const t = options.templates.find((x) => x.id === $("template").value);
+  fillIdentities($("issuer"), t.defaultIssuer.address);
+  $("issue").value = today(); $("expiry").value = addYears(t.validYears);
+  $("fields").replaceChildren(...t.fields.map((f) => el("div", { className: "field" },
+    el("label", { htmlFor: `f-${f.ref}`, textContent: f.label }),
+    el("input", { id: `f-${f.ref}`, value: f.value, dataset: { ref: f.ref } }),
+    el("div", { className: "key", textContent: `${f.ref}  ${f.key}` }))));
+  $("make-offer").textContent = t.kind === "pass" ? "Make pass" : "Make credential";
+}
+function showResult(box, m, extra) {
+  const deeplink = el("textarea", { rows: 5, readOnly: true, value: m.deeplink });
+  const copy = el("button", { className: "secondary", type: "button", textContent: "Copy deeplink" });
+  copy.onclick = async () => { await navigator.clipboard.writeText(m.deeplink); copy.textContent = "Copied"; setTimeout(() => (copy.textContent = "Copy deeplink"), 1500); };
+  const check = el("button", { className: "secondary", type: "button", textContent: "Check" });
+  const status = el("div", { className: "status" });
+  const notes = el("ul", { className: "notes" });
+  check.onclick = async () => {
+    check.disabled = true; status.className = "status"; status.textContent = "Checking…";
+    const r = await post("/api/check", { id: m.id }).catch((e) => ({ error: e.message }));
+    check.disabled = false;
+    if (r.error) { status.className = "status bad"; status.textContent = r.error; return; }
+    status.className = `status ${r.asExpected ? "ok" : "bad"}`;
+    status.textContent = `${r.pass ? "Pass" : `Fail: ${r.reasons.join(", ")}`} (expected ${r.expected.pass ? "pass" : `fail: ${r.expected.reason}`})`;
+    notes.replaceChildren(...r.notes.map((n) => el("li", { textContent: n })));
+  };
+  box.replaceChildren(
+    el("img", { src: `/out/${m.id}/qr.png?${Date.now()}`, alt: "QR code for the deeplink" }),
+    el("div", { className: "muted", textContent: `${m.id} · ${m.deeplinkChars} characters` }),
+    extra ? el("div", { className: "muted", textContent: extra }) : "",
+    el("div", { className: "actions" }, copy, check),
+    deeplink, status, notes);
+  box.hidden = false;
+}
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json(); if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`); return j;
+}
+$("offer-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const values = {}; document.querySelectorAll("#fields input").forEach((i) => (values[i.dataset.ref] = i.value));
+  const body = { template: $("template").value, issuer: $("issuer").value, recipient: $("recipient").value.trim(), issueDate: $("issue").value, expiryDate: $("expiry").value, values,
+    badCase: document.querySelector("input[name=case]:checked").value };
+  $("offer-status").className = "status"; $("offer-status").textContent = "Signing with the daemon…"; $("make-offer").disabled = true;
+  try { const m = await post("/api/offer", body); $("offer-status").textContent = ""; showResult($("offer-result"), m, `Hosted data: ${m.dataUrl}`); }
+  catch (err) { $("offer-status").className = "status bad"; $("offer-status").textContent = err.message; }
+  finally { $("make-offer").disabled = false; }
+};
+$("ask-form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("ask-status").className = "status"; $("ask-status").textContent = "Signing…";
+  try { const m = await post("/api/ask", { template: $("ask").value, signer: $("signer").value, dataType: $("datatype").value }); $("ask-status").textContent = ""; showResult($("ask-result"), m); }
+  catch (err) { $("ask-status").className = "status bad"; $("ask-status").textContent = err.message; }
+};
+document.querySelectorAll(".tabs button").forEach((b) => (b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
+  $("tab-offer").hidden = b.dataset.tab !== "offer"; $("tab-ask").hidden = b.dataset.tab !== "ask";
+}));
+(async () => {
+  options = await (await fetch("/api/options")).json();
+  if (options.error) { $("offer-status").className = "status bad"; $("offer-status").textContent = options.error; return; }
+  const group = (label, kind) => el("optgroup", { label }, ...options.templates.filter((t) => t.kind === kind).map((t) => el("option", { value: t.id, textContent: t.title })));
+  $("template").replaceChildren(group("Credentials", "credential"), group("Passes", "pass"));
+  $("template").onchange = renderTemplate;
+  $("recipient").value = options.defaultRecipient;
+  $("cases").replaceChildren(...options.badCases.map((c, i) => el("label", {},
+    el("input", { type: "radio", name: "case", value: c.id, checked: i === 0 }),
+    c.id === "none" ? "Good" : c.id.replace(/-/g, " "))));
+  $("ask").replaceChildren(...options.asks.map((a) => el("option", { value: a.id, textContent: a.title })));
+  $("ask").onchange = () => { const a = options.asks.find((x) => x.id === $("ask").value); fillIdentities($("signer"), a.defaultSigner); $("datatype").value = a.ask.dataType; };
+  $("ask").onchange();
+  renderTemplate();
+})();
+</script>
+</body>
+</html>
