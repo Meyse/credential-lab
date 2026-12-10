@@ -1,14 +1,14 @@
 import { parseArgs } from "node:util";
-import { ASKS } from "./asks.js";
+import { ASK_VARIANTS, ASKS } from "./asks.js";
 import { checkDerivedKeys, checkManifest } from "./check.js";
-import { BAD_CASES, listManifests, makeAsk, makeOffer, readManifest, type BadCase } from "./make.js";
+import { BAD_CASES, listManifests, makeAsk, makeOffer, parseBadCase, readManifest } from "./make.js";
 import { assertTestnet } from "./rpc.js";
 import { DEFAULT_RECIPIENT, TEMPLATES } from "./templates.js";
 
 const usage = `Usage:
   pnpm make --template <id> [--recipient <id>] [--issuer <id>] [--bad <case>] [--set KEY=value ...]
-  pnpm make --ask <id> [--signer <id>] [--data-type FULL_DATA|PARTIAL_DATA]
-  pnpm make --all [--recipient <id>]     every template (good) + every bad case + every request template
+  pnpm make --ask <id> [--signer <id>] [--request-type CREDENTIAL|ATTESTATION] [--data-type FULL_DATA|PARTIAL_DATA]
+  pnpm make --all [--recipient <id>]     every template (good) + every bad case + every request variant
   pnpm check [--id <output id> ...]      check outputs (default: all in out/)
 Templates: ${TEMPLATES.map((t) => t.id).join(", ")}
 Requests:  ${ASKS.map((a) => a.id).join(", ")}
@@ -20,14 +20,14 @@ async function make(v: Record<string, any>) {
   if (v.all) {
     for (const t of TEMPLATES) out.push(await makeOffer({ template: t.id, recipient }));
     for (const bad of BAD_CASES.filter((b) => b !== "none")) out.push(await makeOffer({ template: bad === "no-photo" || bad === "long-names" ? "uk-passport" : "uk-driving-licence", recipient, badCase: bad }));
-    for (const a of ASKS) for (const dataType of ["FULL_DATA", "PARTIAL_DATA"] as const) out.push(await makeAsk({ template: a.id, dataType }));
+    for (const a of ASKS) for (const variant of ASK_VARIANTS) out.push(await makeAsk({ template: a.id, ...variant }));
   } else if (v.ask) {
-    out.push(await makeAsk({ template: v.ask, signer: v.signer, dataType: v["data-type"] }));
+    out.push(await makeAsk({ template: v.ask, signer: v.signer, requestType: v["request-type"], dataType: v["data-type"] }));
   } else if (v.template) {
     const values = Object.fromEntries((v.set ?? []).map((s: string) => s.split(/=(.*)/s).slice(0, 2)));
-    out.push(await makeOffer({ template: v.template, issuer: v.issuer, recipient, badCase: (v.bad ?? "none") as BadCase, values }));
+    out.push(await makeOffer({ template: v.template, issuer: v.issuer, recipient, badCase: parseBadCase(v.bad ?? "none"), values }));
   } else { console.log(usage); return; }
-  for (const m of out) console.log(`${m.id}\n  qr: ${m.qrFile}\n  deeplink (${m.deeplinkChars} chars): ${m.deeplink.slice(0, 72)}…${m.dataUrl ? `\n  data: ${m.dataUrl}` : ""}`);
+  for (const m of out) console.log(`${m.id}${m.walletAccepts === undefined ? "" : m.walletAccepts ? "  (today's wallet accepts)" : "  (today's wallet refuses)"}\n  qr: ${m.qrFile}\n  deeplink (${m.deeplinkChars} chars): ${m.deeplink.slice(0, 72)}…${m.dataUrl ? `\n  data: ${m.dataUrl}` : ""}`);
 }
 
 async function check(v: Record<string, any>) {
@@ -49,7 +49,7 @@ async function check(v: Record<string, any>) {
 
 const { values, positionals } = parseArgs({ allowPositionals: true, options: {
   template: { type: "string" }, ask: { type: "string" }, all: { type: "boolean" }, recipient: { type: "string" }, issuer: { type: "string" },
-  signer: { type: "string" }, bad: { type: "string" }, set: { type: "string", multiple: true }, "data-type": { type: "string" }, id: { type: "string", multiple: true },
+  signer: { type: "string" }, bad: { type: "string" }, set: { type: "string", multiple: true }, "data-type": { type: "string" }, "request-type": { type: "string" }, id: { type: "string", multiple: true },
 } });
 const cmd = positionals[0];
 (cmd === "make" ? make(values) : cmd === "check" ? check(values) : Promise.resolve(console.log(usage)))

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { ASKS } from "./asks.js";
 import { checkManifest } from "./check.js";
 import { HOST, PORT, PUBLIC_ORIGIN, ROOT, OUT_DIR } from "./config.js";
@@ -18,27 +19,46 @@ const readBody = (req: http.IncomingMessage) => new Promise<any>((resolve, rejec
   let s = ""; req.on("data", (c) => { s += c; if (s.length > 100_000) req.destroy(); });
   req.on("end", () => { try { resolve(s ? JSON.parse(s) : {}); } catch (e) { reject(e); } }); req.on("error", reject);
 });
-const isLocalCaller = (req: http.IncomingMessage) => ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "");
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url ?? "/", "http://x");
+/**
+ * Management routes (page, make, check) answer only this machine, and only the tool's own page or a
+ * non-browser caller. Another web page open in a browser on this Mac can reach 127.0.0.1 too, so the
+ * socket address alone is not enough: the Host header must name the loopback (stops DNS rebinding),
+ * and an Origin or Sec-Fetch-Site header, when a browser sends one, must be this page's own origin.
+ * Returns the reason to refuse, or null.
+ */
+export function refuseCaller(req: http.IncomingMessage, api: boolean): string | null {
+  if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "")) return "local only";
+  const port = req.socket.localPort;
+  const hosts = [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`];
+  if (!hosts.includes(req.headers.host ?? "")) return "foreign Host header";
+  if (!api) return null;
+  const origin = req.headers.origin;
+  if (origin !== undefined && !hosts.some((h) => origin === `http://${h}`)) return "cross-origin request";
+  const site = req.headers["sec-fetch-site"];
+  if (site !== undefined && site !== "same-origin" && site !== "none") return "cross-site request";
+  return null;
+}
+
+export async function handler(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
   try {
+    const url = new URL(req.url ?? "/", "http://x");
     // Hosted credential data: the only route a phone or emulator needs.
     const data = /^\/data\/([a-z0-9-]+)$/.exec(url.pathname);
     if (req.method === "GET" && data) {
       const hex = readHostedHex(data[1]);
       if (!hex) return json(res, 404, { error: "not found" });
       res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
-      return res.end(hex);
+      return void res.end(hex);
     }
-    // Management routes (page, make, check) answer only callers on this machine, even with HOST=0.0.0.0.
-    if (!isLocalCaller(req)) return json(res, 403, { error: "local only" });
-    if (req.method === "GET" && url.pathname === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); return res.end(page()); }
+    const refused = refuseCaller(req, url.pathname.startsWith("/api/") || req.method !== "GET");
+    if (refused) return json(res, 403, { error: refused });
+    if (req.method === "GET" && url.pathname === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); return void res.end(page()); }
     const qr = /^\/out\/([a-z0-9-]+)\/qr\.png$/.exec(url.pathname);
     if (req.method === "GET" && qr) {
       const file = path.join(OUT_DIR, qr[1], "qr.png");
       if (!fs.existsSync(file)) return json(res, 404, { error: "not found" });
-      res.writeHead(200, { "Content-Type": "image/png" }); return res.end(fs.readFileSync(file));
+      res.writeHead(200, { "Content-Type": "image/png" }); return void res.end(fs.readFileSync(file));
     }
     if (req.method === "GET" && url.pathname === "/api/options") {
       await assertTestnet();
@@ -56,8 +76,10 @@ const server = http.createServer(async (req, res) => {
   } catch (e) {
     return json(res, 400, { error: (e as Error).message });
   }
-});
+}
 
-server.listen(PORT, HOST, () => {
-  console.log(`credential-lab on http://${HOST === "0.0.0.0" ? "127.0.0.1" : HOST}:${PORT}  (hosted data URLs use ${PUBLIC_ORIGIN})`);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  http.createServer(handler).listen(PORT, HOST, () => {
+    console.log(`credential-lab on http://${HOST === "0.0.0.0" ? "127.0.0.1" : HOST}:${PORT}  (hosted data URLs use ${PUBLIC_ORIGIN})`);
+  });
+}

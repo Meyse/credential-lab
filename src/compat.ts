@@ -4,28 +4,42 @@
  * or reads differently. Read-only towards the wallet checkout.
  */
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
 import * as NEW from "verus-typescript-primitives";
 import { decodePacket } from "./attestation.js";
-import { readRpcSettings, VRSCTEST_SYSTEM_ID } from "./config.js";
 import { listManifests, readHostedHex, type Manifest } from "./make.js";
-import { verusId } from "./verus.js";
+import { verusIdClient } from "./rpc.js";
+import { loadWalletFile, WALLET, walletRequire } from "./wallet-code.js";
 
-const WALLET = process.env.WALLET_DIR || path.join(os.homedir(), "dev", "valu-wallet");
-const walletRequire = createRequire(path.join(WALLET, "package.json"));
 const OLD: typeof NEW = walletRequire("verus-typescript-primitives");
+const V = "src/utils/deeplink/validator";
+
+/**
+ * Runs the wallet's own validator files on the request (parsed with the wallet's library) and, for an
+ * offer, the wallet's own MMR leaf-hash check on the hosted attestation. Returns "accept" or "reject: <why>".
+ */
+function walletVerdict(old: any, m: Manifest): string {
+  try {
+    loadWalletFile(`${V}/allowedGenericRequestGroupings`).validateGenericRequestGroupings(old.details);
+    old.details.forEach((d: any, i: number) => {
+      if (d instanceof OLD.UserDataRequestOrdinalVDXFObject) loadWalletFile(`${V}/userDataRequestValidator`).validateUserDataRequestVDXFObject(old, i);
+      else if (d instanceof OLD.DataPacketRequestOrdinalVDXFObject) loadWalletFile(`${V}/dataPacketRequestValidator`).validateDataPacketRequestVDXFObject(old, i);
+      else if (d instanceof OLD.AuthenticationRequestOrdinalVDXFObject) loadWalletFile(`${V}/authenticationRequestValidator`).validateAuthenticationRequestVDXFObject(old, i);
+      else throw new Error(`no wallet validator run for detail ${i}`);
+    });
+    if (m.type === "offer") {
+      const hex = readHostedHex(m.id);
+      if (!hex) throw new Error("hosted data missing");
+      const { mmr } = decodePacket(Buffer.from(hex, "hex"), OLD);
+      if (!loadWalletFile("src/utils/attestations/validateMmr").validateMMRfromMmrDatadescriptor(mmr)) throw new Error("wallet validateMmr: root mismatch");
+    }
+    return "accept";
+  } catch (e) { return `reject: ${(e as Error).message}`; }
+}
 
 function lockPin(name: string): string {
   const lock = fs.readFileSync(path.join(WALLET, "pnpm-lock.yaml"), "utf8");
   return new RegExp(`${name}@https://codeload.github.com/VerusCoin/${name}/tar.gz/([0-9a-f]{7})`).exec(lock)?.[1] ?? "unknown";
-}
-
-function oldVerusId(): any {
-  const { VerusIdInterface } = walletRequire("verusid-ts-client");
-  const s = readRpcSettings();
-  return new VerusIdInterface(VRSCTEST_SYSTEM_ID, s.url, { auth: { username: s.user, password: s.password } });
 }
 
 async function compare(m: Manifest, oldClient: any): Promise<string[]> {
@@ -44,13 +58,12 @@ async function compare(m: Manifest, oldClient: any): Promise<string[]> {
   const oldSigOk = await oldClient.verifyGenericRequest(old).catch((e: Error) => { issues.push(`old verusid-ts-client threw on verifyGenericRequest: ${e.message}`); return null; });
   if (oldSigOk === false) issues.push("old verusid-ts-client says the request signature is invalid");
 
+  const verdict = walletVerdict(old, m);
+  const want = m.type === "ask" ? m.walletAccepts === true : true;
+  issues.push(`${(verdict === "accept") === want ? "WALLET" : "WALLET-UNEXPECTED"} validators: ${verdict} (expected ${want ? "accept" : "reject"})`);
+
   if (m.type === "ask") {
-    const d = old.details[0];
-    if (!(d instanceof OLD.UserDataRequestOrdinalVDXFObject)) issues.push("old library does not read the detail as a UserDataRequest");
-    else {
-      if (!d.data.requestType.eq(OLD.UserDataRequestDetails.CREDENTIAL)) issues.push(`WALLET validator today accepts only requestType CREDENTIAL; this request uses ${d.data.requestType.toString()} (ATTESTATION)`);
-      if (!d.data.dataType.eq(OLD.UserDataRequestDetails.FULL_DATA)) issues.push("WALLET validator today accepts only dataType FULL_DATA; this request is PARTIAL_DATA");
-    }
+    if (!(old.details[0] instanceof OLD.UserDataRequestOrdinalVDXFObject)) issues.push("old library does not read the detail as a UserDataRequest");
     return issues;
   }
 
@@ -83,17 +96,17 @@ async function compare(m: Manifest, oldClient: any): Promise<string[]> {
 
 async function main() {
   console.log(`wallet libraries: verus-typescript-primitives ${lockPin("verus-typescript-primitives")}, verusid-ts-client ${lockPin("verusid-ts-client")}`);
-  void verusId; // the new client is exercised by \`pnpm check\`
-  const oldClient = oldVerusId();
+  const oldClient = await verusIdClient(walletRequire("verusid-ts-client"));
   const manifests = listManifests();
   let flagged = 0;
   for (const m of manifests) {
     const issues = await compare(m, oldClient).catch((e: Error) => [`check stopped: ${e.message}`]);
-    const diffs = issues.filter((i) => !i.startsWith("NOTE") && !i.startsWith("WALLET"));
+    const diffs = issues.filter((i) => !i.startsWith("NOTE") && !i.startsWith("WALLET "));
     if (diffs.length) flagged++;
     console.log(`${diffs.length ? "DIFF" : "same"} ${m.id}`);
     for (const i of issues) console.log(`      ${i}`);
   }
-  console.log(`${manifests.length} outputs compared, ${flagged} read differently by the wallet's library versions (NOTE = same in both versions, WALLET = today's wallet rules, not a library difference)`);
+  console.log(`${manifests.length} outputs compared, ${flagged} not as expected (DIFF = read differently by the wallet's library versions, or the wallet validators gave an unexpected verdict, or a check threw; NOTE = same in both versions; WALLET = the wallet validators' verdict, as expected)`);
+  if (flagged || manifests.length === 0) process.exitCode = 1;
 }
 main().catch((e: Error) => { console.error(e.message); process.exitCode = 1; });

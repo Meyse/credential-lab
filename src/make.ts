@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import QRCode from "qrcode";
 import { OUT_DIR, PUBLIC_ORIGIN } from "./config.js";
 import { encodePacket, sha256, signAttestation } from "./attestation.js";
-import { getAsk } from "./asks.js";
+import { askKeys, getAsk, walletAccepts } from "./asks.js";
 import { credentialOfferDetails, sha256hex, signRequest, userDataDetails, type UserDataAsk } from "./request.js";
 import { assertTestnet, getIdentity, rpc } from "./rpc.js";
 import { getTemplate, STRESS_FIELDS, type Field } from "./templates.js";
@@ -25,8 +25,22 @@ export const EXPECTED: Record<BadCase, { pass: boolean; reason?: string }> = {
   "no-photo": { pass: true },
 };
 
-/** A disposable identity named in the credential for the wrong-recipient case. */
-const OTHER_RECIPIENT = "i5f5njYtso65186mo5WHMkRme9YG6hrZE2";
+/** Accepts only a known bad-case name (the name is part of the output path). */
+export function parseBadCase(value: unknown): BadCase {
+  if (typeof value === "string" && (BAD_CASES as readonly string[]).includes(value)) return value as BadCase;
+  throw new Error(`Unknown bad case "${String(value)}". Known bad cases: ${BAD_CASES.join(", ")}`);
+}
+
+/** Two disposable identities (alice@, test3@). The wrong-recipient case names the first one that is not the intended recipient. */
+const OTHER_RECIPIENTS = ["i5f5njYtso65186mo5WHMkRme9YG6hrZE2", "iCX6T7r8VMMfr94aEKHSWKmKRnjtin9XH9"];
+export const wrongRecipientFor = (recipient: string) => OTHER_RECIPIENTS.find((r) => r !== recipient)!;
+
+/** The response encryption address of a data request: the first Sapling address of the daemon wallet. */
+export function pickEncryptAddress(addresses: string[]): string {
+  const sapling = addresses.find((a) => a.startsWith("zs1"));
+  if (!sapling) throw new Error("The daemon wallet has no Sapling address. A data request must name encryptResponseToAddress (today's wallet refuses one without it). Pass encryptTo, or add a Sapling address to the VRSCTEST wallet yourself; this tool does not change the wallet.");
+  return sapling;
+}
 
 export type OfferInput = {
   template: string; issuer?: string; recipient: string; values?: Record<string, string>;
@@ -36,6 +50,8 @@ export type Manifest = {
   id: string; type: "offer" | "ask"; template: string; badCase: BadCase; expected: { pass: boolean; reason?: string };
   issuer: string; recipient?: string; dataUrl?: string; dataHash?: string; deeplink: string; createdAt: number;
   leafCount?: number; packetBytes?: number; deeplinkChars: number;
+  /** Requests only: request type, data type, and whether today's wallet validator accepts the variant. */
+  requestType?: UserDataAsk["requestType"]; dataType?: UserDataAsk["dataType"]; walletAccepts?: boolean;
 };
 
 const day = 86_400_000;
@@ -60,9 +76,9 @@ async function writeOutput(m: Omit<Manifest, "deeplinkChars">, packetHex?: strin
 
 /** Makes a signed credential or pass, hosts its data, and makes the signed GenericRequest offering it. */
 export async function makeOffer(input: OfferInput) {
-  await assertTestnet();
   const template = getTemplate(input.template);
-  const badCase = input.badCase ?? "none";
+  const badCase = parseBadCase(input.badCase ?? "none");
+  await assertTestnet();
   const issuer = await resolveId(input.issuer || template.defaultIssuer.address);
   const recipient = await resolveId(input.recipient);
   const now = Date.now();
@@ -74,7 +90,7 @@ export async function makeOffer(input: OfferInput) {
   if (badCase === "long-names") fields = fields.map((f) => f.ref === "IDENTITY_FIRSTNAME" ? { ...f, value: "Alexandra-Maximiliana ".repeat(6).trim() } : f.ref === "IDENTITY_LASTNAME" ? { ...f, value: "Van-Der-Longname-Testington ".repeat(6).trim() } : f);
   if (badCase === "many-fields") fields = [...fields, ...STRESS_FIELDS.filter((s) => !fields.some((f) => f.ref === s.ref))];
   if (badCase === "no-photo") visuals.photo = false;
-  const recipientLeaf = badCase === "wrong-recipient" ? OTHER_RECIPIENT : recipient.address;
+  const recipientLeaf = badCase === "wrong-recipient" ? wrongRecipientFor(recipient.address) : recipient.address;
 
   const signed = await signAttestation({ template, fields, issuer, recipientLeaf, issueDate, expiryDate, visuals });
   let packet = signed.packet;
@@ -100,15 +116,22 @@ export type AskInput = { template: string; signer?: string; dataType?: UserDataA
 
 /** Makes a signed UserDataRequest (the verifier asks the wallet to share data). */
 export async function makeAsk(input: AskInput) {
-  await assertTestnet();
   const t = getAsk(input.template);
+  const requestType = input.requestType ?? t.ask.requestType;
+  const dataType = input.dataType ?? t.ask.dataType;
+  if (!["CREDENTIAL", "ATTESTATION"].includes(requestType)) throw new Error(`Unknown request type ${requestType}. Use CREDENTIAL or ATTESTATION.`);
+  if (!["FULL_DATA", "PARTIAL_DATA"].includes(dataType)) throw new Error(`Unknown data type ${dataType}. Use FULL_DATA or PARTIAL_DATA.`);
+  await assertTestnet();
   const signer = await resolveId(input.signer || t.defaultSigner);
-  const ask: UserDataAsk = { ...t.ask, ...(input.dataType ? { dataType: input.dataType } : {}), ...(input.requestType ? { requestType: input.requestType } : {}) };
-  if (ask.dataType === "FULL_DATA") delete ask.requestedKeys;
-  const encryptTo = input.encryptTo || (await rpc<string[]>("z_listaddresses"))[0];
+  const keys = askKeys(t.id, dataType);
+  const ask: UserDataAsk = { requestType, dataType, keys: keys.search, ...(keys.requested.length ? { requestedKeys: keys.requested } : {}) };
+  const encryptTo = input.encryptTo || pickEncryptAddress(await rpc<string[]>("z_listaddresses"));
   const request = await signRequest(userDataDetails(ask), signer.address, { encryptTo });
-  const id = `${t.id}-${ask.dataType.toLowerCase().replace("_data", "")}-${randomBytes(4).toString("hex")}`;
-  return writeOutput({ id, type: "ask", template: t.id, badCase: "none", expected: { pass: true }, issuer: signer.address, deeplink: request.toWalletDeeplinkUri(), createdAt: Math.floor(Date.now() / 1000) });
+  const id = `${t.id}-${requestType.toLowerCase()}-${dataType.toLowerCase().replace("_data", "")}-${randomBytes(4).toString("hex")}`;
+  return writeOutput({
+    id, type: "ask", template: t.id, badCase: "none", expected: { pass: true }, issuer: signer.address, deeplink: request.toWalletDeeplinkUri(),
+    createdAt: Math.floor(Date.now() / 1000), requestType, dataType, walletAccepts: walletAccepts({ requestType, dataType }),
+  });
 }
 
 export function readManifest(id: string): Manifest {

@@ -1,45 +1,80 @@
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { PNG } from "pngjs";
 import {
   AuthenticationRequestOrdinalVDXFObject, CrossChainDataRefKey, DataPacketRequestOrdinalVDXFObject, GenericRequest,
   RecipientConstraint, UserDataRequestOrdinalVDXFObject, VdxfUniValue,
 } from "verus-typescript-primitives";
-import { VRSCTEST_SYSTEM_ID } from "./config.js";
-import { decodePacket, EXPIRY_KEY, RECIPIENT_KEY, sha256 } from "./attestation.js";
+import { askKeyProblems } from "./asks.js";
+import { OUT_DIR, VRSCTEST_SYSTEM_ID } from "./config.js";
+import { decodePacket, EXPIRY_KEY, leafHashProblems, RECIPIENT_KEY, sha256 } from "./attestation.js";
 import { DERIVED_KEYS, keyId, TEST_NAMESPACE } from "./keys.js";
 import { readHostedHex, type Manifest } from "./make.js";
-import { rpc } from "./rpc.js";
-import { verusId } from "./verus.js";
+import { PASS_KIND_KEY, parseAttestationType } from "./pass-format.js";
+import { rpc, verusIdClient } from "./rpc.js";
+
+const jsQR: (data: Uint8ClampedArray, w: number, h: number) => { data: string } | null = createRequire(import.meta.url)("jsqr").default;
 
 export type CheckResult = { id: string; badCase: string; pass: boolean; reasons: string[]; notes: string[]; expected: Manifest["expected"]; asExpected: boolean };
 
 const REQUIRED = ["ATTESTATION_NAME", "ATTESTATION_TYPE", "ATTESTATION_ID", "IDENTITY_ATTESTOR", "IDENTITY_ATTESTATION_RECIPIENT"] as const;
 
+/** A good output must have no failure reason. A bad case must fail for exactly its intended reason and no other. */
+export function judge(reasons: string[], expected: Manifest["expected"]): boolean {
+  return expected.pass ? reasons.length === 0 : reasons.length === 1 && reasons[0] === expected.reason;
+}
+
+/** A verifier that throws or errors is a check failure, never a signature verdict. */
+async function verdict(name: string, run: () => Promise<boolean>, reasons: string[], notes: string[]): Promise<boolean | null> {
+  try { return await run(); } catch (e) { notes.push(`${name} threw: ${(e as Error).message}`); reasons.push(`verifier-error:${name}`); return null; }
+}
+
 async function verifyRequestSignature(req: GenericRequest, reasons: string[], notes: string[]) {
   if (!req.isSigned() || !req.signature) { reasons.push("request-unsigned"); return; }
   const signer = req.signature.identityID.toIAddress();
-  const lib = await verusId().verifyGenericRequest(req).catch((e: Error) => { notes.push(`library request check threw: ${e.message}`); return false; });
-  const daemon = await rpc("verifysignature", [{ address: signer, datahash: req.getRawDataSha256().toString("hex"), signature: req.signature.signatureAsVch.toString("base64") }]);
-  notes.push(`request signature: library=${lib ? "valid" : "INVALID"} daemon=${daemon.signaturestatus}`);
-  if (!lib || daemon.signaturestatus !== "verified") reasons.push("request-signature-invalid");
+  const lib = await verdict("library", async () => !!(await (await verusIdClient()).verifyGenericRequest(req)), reasons, notes);
+  const daemon = await verdict("daemon", async () => (await rpc("verifysignature", [{ address: signer, datahash: req.getRawDataSha256().toString("hex"), signature: req.signature!.signatureAsVch.toString("base64") }])).signaturestatus === "verified", reasons, notes);
+  notes.push(`request signature: library=${lib} daemon=${daemon}`);
+  if (lib === false || daemon === false) reasons.push("request-signature-invalid");
 }
 
-async function fetchHosted(url: string, id: string, notes: string[]): Promise<Buffer | null> {
+/**
+ * Fetches the hosted data from the URL inside the deeplink. Any HTTP answer but 200 fails.
+ * Only when the tool's own server is not running (connection refused) and the URL is the manifest's
+ * own data URL does it read the local copy instead.
+ */
+async function fetchHosted(url: string, m: Manifest, reasons: string[], notes: string[]): Promise<Buffer | null> {
+  if (url !== m.dataUrl) { reasons.push("data-url-mismatch"); return null; }
+  let res: Response;
+  try { res = await fetch(url, { signal: AbortSignal.timeout(5000) }); }
+  catch {
+    const hex = readHostedHex(m.id);
+    if (!hex) { reasons.push("data-download-failed"); return null; }
+    notes.push("data read from local copy (server not reached)");
+    return Buffer.from(hex.trim(), "hex");
+  }
+  if (!res.ok) { reasons.push("data-download-failed"); notes.push(`data URL answered HTTP ${res.status}`); return null; }
+  notes.push("data fetched over HTTP");
+  return Buffer.from((await res.text()).trim(), "hex");
+}
+
+/** deeplink.txt and the decoded qr.png must both equal the manifest's deeplink. */
+function checkFiles(m: Manifest, reasons: string[]) {
+  const dir = path.join(OUT_DIR, m.id);
+  const file = path.join(dir, "deeplink.txt");
+  if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== m.deeplink) reasons.push("deeplink-file-mismatch");
+  let text: string | undefined;
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
-    if (res.ok) { notes.push("data fetched over HTTP"); return Buffer.from((await res.text()).trim(), "hex"); }
-  } catch { /* server not running: fall back to the local copy */ }
-  const hex = readHostedHex(id);
-  if (hex) notes.push("data read from local copy (server not reached)");
-  return hex ? Buffer.from(hex.trim(), "hex") : null;
+    const png = PNG.sync.read(fs.readFileSync(path.join(dir, "qr.png")));
+    text = jsQR(new Uint8ClampedArray(png.data), png.width, png.height)?.data;
+  } catch { /* unreadable PNG */ }
+  if (text !== m.deeplink) reasons.push("qr-mismatch");
 }
 
-/** Recomputes the MMR root from the hosted leaves and salts with daemon signdata (a free signature, no transaction). */
+/** Recomputes the MMR root from the hosted leaf bytes and salts with daemon signdata (a free signature, no transaction). */
 async function recomputeRoot(issuer: string, decoded: ReturnType<typeof decodePacket>): Promise<string> {
-  const mmrdata = decoded.mmr.dataDescriptors.map((d: any) => {
-    const j = d.toJson();
-    return j.objectdata?.message !== undefined
-      ? { flags: 0, label: j.label, mimetype: j.mimetype, message: j.objectdata.message }
-      : { flags: 0, label: j.label, mimetype: j.mimetype, serializedbase64: Buffer.from(d.objectdata).toString("base64") };
-  });
+  const mmrdata = decoded.mmr.dataDescriptors.map((d: any) => ({ serializedbase64: Buffer.from(d.objectdata).toString("base64") }));
   const mmrsalt = decoded.leaves.map((l) => l.salt);
   const r = await rpc<any>("signdata", [{ address: issuer, createmmr: true, mmrdata, mmrsalt }], 120_000);
   return r.mmrdescriptor.mmrroot.objectdata;
@@ -49,9 +84,9 @@ export async function checkManifest(m: Manifest): Promise<CheckResult> {
   const reasons: string[] = []; const notes: string[] = [];
   const done = (): CheckResult => {
     const pass = reasons.length === 0;
-    const asExpected = pass === m.expected.pass && (pass || reasons.includes(m.expected.reason!));
-    return { id: m.id, badCase: m.badCase, pass, reasons, notes, expected: m.expected, asExpected };
+    return { id: m.id, badCase: m.badCase, pass, reasons, notes, expected: m.expected, asExpected: judge(reasons, m.expected) };
   };
+  checkFiles(m, reasons);
   let req: GenericRequest;
   try { req = GenericRequest.fromWalletDeeplinkUri(m.deeplink); } catch (e) { reasons.push("deeplink-unparseable"); return done(); }
   if (!req.isTestnet()) reasons.push("not-testnet");
@@ -60,9 +95,14 @@ export async function checkManifest(m: Manifest): Promise<CheckResult> {
 
   if (m.type === "ask") {
     const d = req.details[0];
-    if (!(d instanceof UserDataRequestOrdinalVDXFObject) || !d.data.isValid()) reasons.push("user-data-request-invalid");
-    else notes.push(`UserDataRequest requestType=${d.data.requestType.toString()} dataType=${d.data.dataType.toString()} keys=${d.data.searchDataKey.length}`);
-    if (!req.hasEncryptResponseToAddress()) notes.push("no encryptResponseToAddress");
+    if (!(d instanceof UserDataRequestOrdinalVDXFObject) || !d.data.isValid()) { reasons.push("user-data-request-invalid"); return done(); }
+    const search = d.data.searchDataKey.map((e) => Object.keys(e)[0]);
+    const requested = d.data.hasRequestedKeys() ? d.data.requestedKeys ?? [] : [];
+    notes.push(`UserDataRequest requestType=${d.data.requestType.toString()} dataType=${d.data.dataType.toString()} search=${search.length} requested=${requested.length} walletAccepts=${m.walletAccepts}`);
+    const problems = askKeyProblems(m.template, search, requested);
+    if (problems.length) { reasons.push("ask-keys-not-in-credential"); notes.push(...problems); }
+    if (d.data.dataType.eqn(2) && requested.length === 0) reasons.push("partial-request-without-keys");
+    if (!req.hasEncryptResponseToAddress() || !req.encryptResponseToAddress) reasons.push("no-encrypt-address");
     return done();
   }
 
@@ -75,8 +115,8 @@ export async function checkManifest(m: Manifest): Promise<CheckResult> {
   const ref = (uni.values.find((v: any) => v[CrossChainDataRefKey.vdxfid]) as any)?.[CrossChainDataRefKey.vdxfid]?.ref;
   if (!ref?.url) { reasons.push("no-url-ref"); return done(); }
 
-  const bytes = await fetchHosted(ref.url, m.id, notes);
-  if (!bytes) { reasons.push("data-unavailable"); return done(); }
+  const bytes = await fetchHosted(ref.url, m, reasons, notes);
+  if (!bytes) return done();
   const actual = sha256(bytes);
   if (!actual.equals((ref.dataHash ?? ref.data_hash))) reasons.push("data-hash-mismatch");
   notes.push(`data hash: url=${Buffer.from((ref.dataHash ?? ref.data_hash)).toString("hex").slice(0, 16)}… recomputed=${actual.toString("hex").slice(0, 16)}…`);
@@ -85,28 +125,33 @@ export async function checkManifest(m: Manifest): Promise<CheckResult> {
   const sig = decoded.signature;
   const sigB64 = sig.signatureAsVch.toString("base64");
   const root = Buffer.from(decoded.mmr.mmrRoot.objectdata).toString("hex");
-  const daemon = await rpc("verifysignature", [{ address: sig.identityID, datahash: root, signature: sigB64 }]).catch((e: Error) => ({ signaturestatus: `error: ${e.message}` }));
-  let lib = false;
-  try {
-    const v = verusId();
+  if (Buffer.from(decoded.mmr.mmrRoot.objectdata).reverse().toString("hex") !== sig.toJson().signaturehash) reasons.push("signature-hash-not-root");
+  const daemon = await verdict("daemon", async () => (await rpc("verifysignature", [{ address: sig.identityID, datahash: root, signature: sigB64 }])).signaturestatus === "verified", reasons, notes);
+  const lib = await verdict("library", async () => {
+    const v = await verusIdClient();
     const info = await v.getSignatureInfo(sig.identityID, sigB64, VRSCTEST_SYSTEM_ID);
-    lib = await v.verifyHash(sig.identityID, sigB64, sig.getIdentityHash({ version: info.version, hash_type: info.hashtype, height: info.height }), undefined, VRSCTEST_SYSTEM_ID);
-  } catch (e) { notes.push(`library credential check threw: ${(e as Error).message}`); }
-  notes.push(`credential signature: library=${lib ? "valid" : "INVALID"} daemon=${daemon.signaturestatus}`);
-  if (!lib || daemon.signaturestatus !== "verified") reasons.push("credential-signature-invalid");
+    return !!(await v.verifyHash(sig.identityID, sigB64, sig.getIdentityHash({ version: info.version, hash_type: info.hashtype, height: info.height }), undefined, VRSCTEST_SYSTEM_ID));
+  }, reasons, notes);
+  notes.push(`credential signature: library=${lib} daemon=${daemon}`);
+  if (lib === false || daemon === false) reasons.push("credential-signature-invalid");
   if (sig.identityID !== req.signature!.identityID.toIAddress()) notes.push("credential issuer differs from request signer");
 
+  const hashProblems = leafHashProblems(decoded.mmr);
+  if (hashProblems.length) { reasons.push("leaf-hash-mismatch"); notes.push(...hashProblems); }
   const recomputed = await recomputeRoot(sig.identityID, decoded);
   if (recomputed !== root) reasons.push("leaf-mismatch");
+  if (decoded.leaves.some((l) => !l.keySigned)) reasons.push("leaf-key-not-signed");
 
   const leaf = (key: string) => decoded.leaves.find((l) => l.key === key)?.message;
   const missing = REQUIRED.filter((k) => leaf(keyId(k)) === undefined);
   if (missing.length) reasons.push(`missing-required-labels:${missing.join(",")}`);
+  const type = parseAttestationType(leaf(keyId("ATTESTATION_TYPE")) ?? "");
+  if (type?.kind === "pass" && leaf(keyId(PASS_KIND_KEY)) !== type.templateId) reasons.push("pass-kind-missing");
   const recipientLeaf = leaf(RECIPIENT_KEY());
-  if (!requiredRecipient || recipientLeaf !== requiredRecipient || (m.recipient && recipientLeaf !== m.recipient)) reasons.push("recipient-mismatch");
+  if (!requiredRecipient || recipientLeaf !== requiredRecipient || (m.recipient && requiredRecipient !== m.recipient)) reasons.push("recipient-mismatch");
   const expiry = leaf(EXPIRY_KEY);
   if (!expiry || expiry < new Date().toISOString().slice(0, 10)) reasons.push("expired");
-  notes.push(`leaves=${decoded.leaves.length} bytes=${bytes.length} deeplinkChars=${m.deeplink.length} photo=${decoded.leaves.some((l) => l.mimetype?.startsWith("image/")) ? "yes" : "no"}`);
+  notes.push(`leaves=${decoded.leaves.length} keysSigned=${decoded.leaves.every((l) => l.keySigned)} bytes=${bytes.length} deeplinkChars=${m.deeplink.length} photo=${decoded.leaves.some((l) => l.mimetype?.startsWith("image/")) ? "yes" : "no"}`);
   return done();
 }
 
