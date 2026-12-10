@@ -87,7 +87,8 @@ export function encodePacket(mmrJson: any, signatureJson: any, label: string): B
   return DataDescriptor.fromJson({ version: 1, label, objectdata: uni.toBuffer().toString("hex") } as any).toBuffer();
 }
 
-export type DecodedLeaf = { key: string; mimetype: string; message?: string; bytes?: number; salt: string; keySigned: boolean };
+/** `data`: the leaf bytes as base64 when the leaf is not text (a photo). */
+export type DecodedLeaf = { key: string; mimetype: string; message?: string; bytes?: number; data?: string; salt: string; keySigned: boolean };
 export type DecodedPacket = { descriptor: DataDescriptor; mmr: MMRDescriptor; signature: SignatureData; leaves: DecodedLeaf[] };
 
 /** Parses hosted bytes the way the wallet does (DataDescriptor -> VdxfUniValue -> MMR + signature). Reads nested and flat leaves. */
@@ -109,10 +110,12 @@ export function decodePacket(bytes: Buffer, lib: any = { DataDescriptor, DataDes
     const salt = Buffer.from(d.salt ?? []).toString("hex");
     if (nested) {
       const message = nested.objectdata?.message;
-      return { key: nested.label, mimetype: nested.mimetype, message, bytes: message === undefined ? Buffer.from(nested.objectdata ?? "", "hex").length : undefined, salt, keySigned: true };
+      const raw = message === undefined ? Buffer.from(typeof nested.objectdata === "string" ? nested.objectdata : "", "hex") : undefined;
+      return { key: nested.label, mimetype: nested.mimetype, message, bytes: raw?.length, data: raw?.toString("base64"), salt, keySigned: true };
     }
     const message = j?.objectdata?.message;
-    return { key: j.label, mimetype: j.mimetype, message, bytes: message === undefined ? Buffer.from(d.objectdata).length : undefined, salt, keySigned: false };
+    const raw = message === undefined ? Buffer.from(d.objectdata) : undefined;
+    return { key: j.label, mimetype: j.mimetype, message, bytes: raw?.length, data: raw?.toString("base64"), salt, keySigned: false };
   });
   return { descriptor, mmr, signature, leaves };
 }

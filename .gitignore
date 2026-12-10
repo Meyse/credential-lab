@@ -6,3 +6,4 @@ data/
 .env.*
 *.log
 scratch/
+tools/response-encryptor/target/

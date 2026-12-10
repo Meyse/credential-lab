@@ -4,8 +4,9 @@ import { createRequire } from "node:module";
 import { PNG } from "pngjs";
 import {
   AuthenticationRequestOrdinalVDXFObject, CrossChainDataRefKey, DataPacketRequestOrdinalVDXFObject, GenericRequest,
-  RecipientConstraint, UserDataRequestOrdinalVDXFObject, VdxfUniValue,
+  RecipientConstraint, ResponseURI, UserDataRequestOrdinalVDXFObject, VdxfUniValue,
 } from "verus-typescript-primitives";
+import { readStoredResponse } from "./response-store.js";
 import { askKeyProblems, getAsk } from "./asks.js";
 import { OUT_DIR, VRSCTEST_SYSTEM_ID } from "./config.js";
 import { decodePacket, EXPIRY_KEY, leafHashProblems, RECIPIENT_KEY, sha256 } from "./attestation.js";
@@ -77,6 +78,24 @@ function pairedCredentialKeys(templateId: string): string[] | null {
   try { return decodePacket(Buffer.from(hex.trim(), "hex")).leaves.map((l) => l.key); } catch { return null; }
 }
 
+/**
+ * The response address of a data request: none when the manifest says none, else exactly one URI of the chosen
+ * type whose URL is this output's own `/response/<id>` address. The recorded request ID and hash (what a response
+ * must repeat) must equal the signed request's.
+ */
+export function responseUriProblems(req: GenericRequest, m: Manifest): string[] {
+  const uris = req.hasResponseURIs() ? req.responseURIs ?? [] : [];
+  const mode = m.response ?? "none";
+  const out: string[] = [];
+  if (m.requestHash !== undefined && m.requestHash !== req.getRawDataSha256().toString("hex")) out.push("request-hash-mismatch");
+  if (m.requestID !== undefined && m.requestID !== req.requestID?.toIAddress()) out.push("request-id-mismatch");
+  if (mode === "none") return uris.length ? [...out, "response-uri-unexpected"] : out;
+  if (uris.length !== 1) return [...out, "response-uri-missing"];
+  if (!uris[0].type.eq(mode === "post" ? ResponseURI.TYPE_POST : ResponseURI.TYPE_REDIRECT)) out.push("response-uri-type");
+  if (uris[0].getUriString() !== m.responseUrl || !m.responseUrl?.endsWith(`/response/${m.id}`)) out.push("response-uri-mismatch");
+  return out;
+}
+
 /** deeplink.txt and the decoded qr.png must both equal the manifest's deeplink. */
 function checkFiles(m: Manifest, reasons: string[]): boolean {
   // The id becomes a path: it must match the id pattern and equal the directory the manifest was read from.
@@ -99,6 +118,45 @@ async function recomputeRoot(issuer: string, decoded: ReturnType<typeof decodePa
   const mmrsalt = decoded.leaves.map((l) => l.salt);
   const r = await rpc<any>("signdata", [{ address: issuer, createmmr: true, mmrdata, mmrsalt }], 120_000);
   return r.mmrdescriptor.mmrroot.objectdata;
+}
+
+/**
+ * Proves one attestation packet (hosted data, or the credential inside a share response): the issuer signature
+ * over the MMR root (library and daemon, at the signature height), the stored leaf hashes the way the wallet checks
+ * them, the root re-computed with the daemon, signed keys, required labels, pass kind and expiry.
+ * Pushes failure reasons; returns the decoded packet, or null when it cannot be parsed. The caller checks the recipient.
+ */
+export async function checkAttestation(bytes: Buffer, reasons: string[], notes: string[]): Promise<ReturnType<typeof decodePacket> | null> {
+  let decoded: ReturnType<typeof decodePacket>;
+  try { decoded = decodePacket(bytes); } catch (e) { reasons.push("attestation-unparseable"); notes.push((e as Error).message); return null; }
+  const sig = decoded.signature;
+  const sigB64 = sig.signatureAsVch.toString("base64");
+  const root = Buffer.from(decoded.mmr.mmrRoot.objectdata).toString("hex");
+  if (Buffer.from(decoded.mmr.mmrRoot.objectdata).reverse().toString("hex") !== sig.toJson().signaturehash) reasons.push("signature-hash-not-root");
+  const daemon = await verdict("daemon", async () => (await rpc("verifysignature", [{ address: sig.identityID, datahash: root, signature: sigB64 }])).signaturestatus === "verified", reasons, notes);
+  const lib = await verdict("library", async () => {
+    const v = await verusIdClient();
+    const info = await v.getSignatureInfo(sig.identityID, sigB64, VRSCTEST_SYSTEM_ID);
+    return !!(await v.verifyHash(sig.identityID, sigB64, sig.getIdentityHash({ version: info.version, hash_type: info.hashtype, height: info.height }), undefined, VRSCTEST_SYSTEM_ID));
+  }, reasons, notes);
+  notes.push(`credential signature: library=${lib} daemon=${daemon}`);
+  if (lib === false || daemon === false) reasons.push("credential-signature-invalid");
+
+  const hashProblems = leafHashProblems(decoded.mmr);
+  if (hashProblems.length) { reasons.push("leaf-hash-mismatch"); notes.push(...hashProblems); }
+  const recomputed = await verdict("root", () => recomputeRoot(sig.identityID, decoded).then((r) => r === root), reasons, notes);
+  if (recomputed === false) reasons.push("leaf-mismatch");
+  if (decoded.leaves.some((l) => !l.keySigned)) reasons.push("leaf-key-not-signed");
+
+  const leaf = (key: string) => decoded.leaves.find((l) => l.key === key)?.message;
+  const missing = REQUIRED.filter((k) => leaf(keyId(k)) === undefined);
+  if (missing.length) reasons.push(`missing-required-labels:${missing.join(",")}`);
+  const type = parseAttestationType(leaf(keyId("ATTESTATION_TYPE")) ?? "");
+  if (type?.kind === "pass" && leaf(keyId(PASS_KIND_KEY)) !== type.templateId) reasons.push("pass-kind-missing");
+  const expiry = leaf(EXPIRY_KEY);
+  if (!expiry || expiry < new Date().toISOString().slice(0, 10)) reasons.push("expired");
+  notes.push(`leaves=${decoded.leaves.length} keysSigned=${decoded.leaves.every((l) => l.keySigned)} bytes=${bytes.length} photo=${decoded.leaves.some((l) => l.mimetype?.startsWith("image/")) ? "yes" : "no"}`);
+  return decoded;
 }
 
 export async function checkManifest(m: Manifest): Promise<CheckResult> {
@@ -126,6 +184,10 @@ export async function checkManifest(m: Manifest): Promise<CheckResult> {
     if (d.data.dataType.eqn(2) && requested.length === 0) reasons.push("partial-request-without-keys");
     if (!req.hasEncryptResponseToAddress() || !req.encryptResponseToAddress) reasons.push("no-encrypt-address");
     else if (!/^zs1[0-9a-z]+$/.test(req.encryptResponseToAddress.toAddressString())) reasons.push("encrypt-address-not-sapling");
+    reasons.push(...responseUriProblems(req, m));
+    notes.push(`response: ${m.response ?? "none"}${m.responseUrl ? ` to ${m.responseUrl}` : ""}`);
+    const received = readStoredResponse(m.id);
+    if (received) notes.push(`response received ${new Date(received.receivedAt).toISOString()} from ${received.signer?.name ?? "?"}: ${received.allPass ? "all checks pass" : "some checks fail"}`);
     return done();
   }
 
@@ -144,37 +206,12 @@ export async function checkManifest(m: Manifest): Promise<CheckResult> {
   if (!actual.equals((ref.dataHash ?? ref.data_hash))) reasons.push("data-hash-mismatch");
   notes.push(`data hash: url=${Buffer.from((ref.dataHash ?? ref.data_hash)).toString("hex").slice(0, 16)}… recomputed=${actual.toString("hex").slice(0, 16)}…`);
 
-  const decoded = decodePacket(bytes);
-  const sig = decoded.signature;
-  const sigB64 = sig.signatureAsVch.toString("base64");
-  const root = Buffer.from(decoded.mmr.mmrRoot.objectdata).toString("hex");
-  if (Buffer.from(decoded.mmr.mmrRoot.objectdata).reverse().toString("hex") !== sig.toJson().signaturehash) reasons.push("signature-hash-not-root");
-  const daemon = await verdict("daemon", async () => (await rpc("verifysignature", [{ address: sig.identityID, datahash: root, signature: sigB64 }])).signaturestatus === "verified", reasons, notes);
-  const lib = await verdict("library", async () => {
-    const v = await verusIdClient();
-    const info = await v.getSignatureInfo(sig.identityID, sigB64, VRSCTEST_SYSTEM_ID);
-    return !!(await v.verifyHash(sig.identityID, sigB64, sig.getIdentityHash({ version: info.version, hash_type: info.hashtype, height: info.height }), undefined, VRSCTEST_SYSTEM_ID));
-  }, reasons, notes);
-  notes.push(`credential signature: library=${lib} daemon=${daemon}`);
-  if (lib === false || daemon === false) reasons.push("credential-signature-invalid");
-  if (sig.identityID !== req.signature!.identityID.toIAddress()) notes.push("credential issuer differs from request signer");
-
-  const hashProblems = leafHashProblems(decoded.mmr);
-  if (hashProblems.length) { reasons.push("leaf-hash-mismatch"); notes.push(...hashProblems); }
-  const recomputed = await recomputeRoot(sig.identityID, decoded);
-  if (recomputed !== root) reasons.push("leaf-mismatch");
-  if (decoded.leaves.some((l) => !l.keySigned)) reasons.push("leaf-key-not-signed");
-
-  const leaf = (key: string) => decoded.leaves.find((l) => l.key === key)?.message;
-  const missing = REQUIRED.filter((k) => leaf(keyId(k)) === undefined);
-  if (missing.length) reasons.push(`missing-required-labels:${missing.join(",")}`);
-  const type = parseAttestationType(leaf(keyId("ATTESTATION_TYPE")) ?? "");
-  if (type?.kind === "pass" && leaf(keyId(PASS_KIND_KEY)) !== type.templateId) reasons.push("pass-kind-missing");
-  const recipientLeaf = leaf(RECIPIENT_KEY());
+  const decoded = await checkAttestation(bytes, reasons, notes);
+  if (!decoded) return done();
+  if (decoded.signature.identityID !== req.signature!.identityID.toIAddress()) notes.push("credential issuer differs from request signer");
+  const recipientLeaf = decoded.leaves.find((l) => l.key === RECIPIENT_KEY())?.message;
   if (!requiredRecipient || recipientLeaf !== requiredRecipient || (m.recipient && requiredRecipient !== m.recipient)) reasons.push("recipient-mismatch");
-  const expiry = leaf(EXPIRY_KEY);
-  if (!expiry || expiry < new Date().toISOString().slice(0, 10)) reasons.push("expired");
-  notes.push(`leaves=${decoded.leaves.length} keysSigned=${decoded.leaves.every((l) => l.keySigned)} bytes=${bytes.length} deeplinkChars=${m.deeplink.length} photo=${decoded.leaves.some((l) => l.mimetype?.startsWith("image/")) ? "yes" : "no"}`);
+  notes.push(`deeplinkChars=${m.deeplink.length}`);
   return done();
 }
 

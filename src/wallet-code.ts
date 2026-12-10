@@ -14,6 +14,14 @@ export const walletRequire = createRequire(path.join(WALLET, "package.json"));
 
 const cache = new Map<string, any>();
 
+/**
+ * Replaces one wallet file with a stand-in before anything loads it (used by `pnpm respond` for the
+ * native encrypt call only). Read-only towards the wallet checkout.
+ */
+export function stubWalletFile(rel: string, exports: any): void {
+  cache.set(path.resolve(WALLET, rel.endsWith(".js") ? rel : `${rel}.js`), exports);
+}
+
 export function loadWalletFile(rel: string): any {
   const file = path.resolve(WALLET, rel.endsWith(".js") ? rel : `${rel}.js`);
   if (!file.startsWith(WALLET + path.sep)) throw new Error(`not a wallet file: ${rel}`);

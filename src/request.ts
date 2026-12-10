@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   AuthenticationRequestDetails, AuthenticationRequestOrdinalVDXFObject, BigNumber, CompactIAddressObject, CrossChainDataRef,
   CrossChainDataRefKey, DataDescriptor, DataPacketRequestDetails, DataPacketRequestOrdinalVDXFObject, GenericRequest,
-  RecipientConstraint, SaplingPaymentAddress, URLRef, UserDataRequestDetails, UserDataRequestOrdinalVDXFObject,
+  RecipientConstraint, ResponseURI, SaplingPaymentAddress, URLRef, UserDataRequestDetails, UserDataRequestOrdinalVDXFObject,
   VdxfUniValue, VerifiableSignatureData,
 } from "verus-typescript-primitives";
 import { VRSCTEST_SYSTEM_ID } from "./config.js";
@@ -47,10 +47,26 @@ export function userDataDetails(ask: UserDataAsk): GenericRequest["details"] {
 }
 
 /** Builds and signs a testnet GenericRequest with the daemon (signdata over the raw request hash, as deeplink-sim does). */
-export async function signRequest(details: GenericRequest["details"], signer: string, opts: { encryptTo?: string; createdAt?: number } = {}): Promise<GenericRequest> {
+/** Where the wallet sends its signed response: POST of the response bytes, a redirect with the response in the URL, or nowhere. */
+export const RESPONSE_MODES = ["post", "redirect", "none"] as const;
+export type ResponseMode = (typeof RESPONSE_MODES)[number];
+
+export function parseResponseMode(value: unknown): ResponseMode {
+  if (value === undefined || value === "") return "post";
+  if (typeof value === "string" && (RESPONSE_MODES as readonly string[]).includes(value)) return value as ResponseMode;
+  throw new Error(`Unknown response mode "${String(value)}". Use post, redirect or none.`);
+}
+
+/** The request's response URI list: one URI of the chosen type, or none. */
+export function responseURIsFor(mode: ResponseMode, url: string): ResponseURI[] {
+  if (mode === "none") return [];
+  return [ResponseURI.fromUriString(url, mode === "post" ? ResponseURI.TYPE_POST : ResponseURI.TYPE_REDIRECT)];
+}
+
+export async function signRequest(details: GenericRequest["details"], signer: string, opts: { encryptTo?: string; createdAt?: number; responseURIs?: ResponseURI[] } = {}): Promise<GenericRequest> {
   const request = new GenericRequest({
     flags: GenericRequest.FLAG_IS_TESTNET, requestID: newRequestId("credential-lab"),
-    createdAt: new BigNumber(opts.createdAt ?? Math.floor(Date.now() / 1000)), details, responseURIs: [],
+    createdAt: new BigNumber(opts.createdAt ?? Math.floor(Date.now() / 1000)), details, responseURIs: opts.responseURIs?.length ? opts.responseURIs : [],
     encryptResponseToAddress: opts.encryptTo ? SaplingPaymentAddress.fromAddressString(opts.encryptTo) : undefined,
     signature: new VerifiableSignatureData({ isTestnet: true, systemID: compact(VRSCTEST_SYSTEM_ID), identityID: compact(signer) }),
   } as any);

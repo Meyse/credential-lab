@@ -6,7 +6,11 @@ import { ASKS } from "./asks.js";
 import { checkManifest } from "./check.js";
 import { HOST, PORT, PUBLIC_ORIGIN, ROOT, OUT_DIR } from "./config.js";
 import { keyId } from "./keys.js";
-import { BAD_CASES, EXPECTED, makeAsk, makeOffer, readHostedHex, readManifest } from "./make.js";
+import { GENERIC_RESPONSE_DEEPLINK_VDXF_KEY } from "verus-typescript-primitives";
+import { BAD_CASES, EXPECTED, listManifests, makeAsk, makeOffer, readHostedHex, readManifest } from "./make.js";
+import { ResponseRefused } from "./response.js";
+import { liveDaemon } from "./response-live.js";
+import { MAX_RESPONSE_BYTES, receiveResponse, responseState, type ResponseState } from "./response-store.js";
 import { assertTestnet, listSigningIdentities } from "./rpc.js";
 import { DEFAULT_RECIPIENT, TEMPLATES } from "./templates.js";
 
@@ -19,6 +23,32 @@ const readBody = (req: http.IncomingMessage) => new Promise<any>((resolve, rejec
   let s = ""; req.on("data", (c) => { s += c; if (s.length > 100_000) req.destroy(); });
   req.on("end", () => { try { resolve(s ? JSON.parse(s) : {}); } catch (e) { reject(e); } }); req.on("error", reject);
 });
+
+/** Reads a raw body up to `limit` bytes; a larger body is refused (413) without reading the rest. */
+const readRaw = (req: http.IncomingMessage, limit: number) => new Promise<Buffer>((resolve, reject) => {
+  const parts: Buffer[] = []; let size = 0;
+  req.on("data", (c: Buffer) => { size += c.length; if (size > limit) { reject(new ResponseRefused(413, "The response is too large.")); req.destroy(); } else parts.push(c); });
+  req.on("end", () => resolve(Buffer.concat(parts))); req.on("error", reject);
+});
+
+/** The redirect landing page: says what arrived and shows the result with the page's own renderer (public/result.js). */
+function landingPage(id: string, state: ResponseState | null, error?: string): string {
+  const data = JSON.stringify({ id, state, error: error ?? null }).replace(/</g, "\\u003c");
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Response received</title><link rel="stylesheet" href="/result.css"></head>
+<body><main class="landing"><h1 id="headline">Response</h1><div id="result"></div></main>
+<script type="application/json" id="data">${data}</script><script src="/result.js"></script>
+<script>renderLanding(JSON.parse(document.getElementById("data").textContent));</script></body></html>`;
+}
+
+const publicFile = (name: string, type: string) => (res: http.ServerResponse) => {
+  res.writeHead(200, { "Content-Type": type, "Cache-Control": "no-store" });
+  res.end(fs.readFileSync(path.join(ROOT, "public", name)));
+};
+const PUBLIC_FILES: Record<string, (res: http.ServerResponse) => void> = {
+  "/result.js": publicFile("result.js", "text/javascript; charset=utf-8"),
+  "/result.css": publicFile("result.css", "text/css; charset=utf-8"),
+};
 
 /**
  * Management routes (page, make, check) answer only this machine, and only the tool's own page or a
@@ -52,6 +82,28 @@ export async function handler(req: http.IncomingMessage, res: http.ServerRespons
       res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
       return void res.end(hex);
     }
+    // Share responses from the phone: POST of the response bytes, or the redirect form (GET with the response in the URL).
+    const resp = /^\/response\/([a-z0-9-]+)$/.exec(url.pathname);
+    if (resp && req.method === "POST") {
+      try {
+        const result = await receiveResponse(resp[1], await readRaw(req, MAX_RESPONSE_BYTES), "post", liveDaemon);
+        return json(res, 200, { received: true, allPass: result.allPass });
+      } catch (e) { return json(res, e instanceof ResponseRefused ? e.status : 400, { error: (e as Error).message }); }
+    }
+    if (resp && req.method === "GET") {
+      res.setHeader("X-Frame-Options", "DENY");
+      const html = (status: number, body: string) => { res.writeHead(status, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }); res.end(body); };
+      const param = url.searchParams.get(GENERIC_RESPONSE_DEEPLINK_VDXF_KEY.vdxfid);
+      if (param === null) return html(200, landingPage(resp[1], responseState(resp[1])));
+      try {
+        const bytes = Buffer.from(param, "base64url");
+        return html(200, landingPage(resp[1], await receiveResponse(resp[1], bytes, "redirect", liveDaemon)));
+      } catch (e) {
+        const status = e instanceof ResponseRefused ? e.status : 400;
+        return html(status, landingPage(resp[1], status === 409 ? responseState(resp[1]) : null, (e as Error).message));
+      }
+    }
+    if (req.method === "GET" && PUBLIC_FILES[url.pathname]) return PUBLIC_FILES[url.pathname](res);
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
     const refused = refuseCaller(req, url.pathname.startsWith("/api/") || req.method !== "GET");
@@ -72,6 +124,13 @@ export async function handler(req: http.IncomingMessage, res: http.ServerRespons
         asks: ASKS,
       });
     }
+    const state = /^\/api\/response\/([a-z0-9-]+)$/.exec(url.pathname);
+    if (req.method === "GET" && state) return json(res, 200, responseState(state[1]));
+    if (req.method === "GET" && url.pathname === "/api/asks") {
+      const asks = listManifests().filter((m) => m.type === "ask").reverse().slice(0, 30)
+        .map((m) => ({ ...m, responseState: m.response && m.response !== "none" ? responseState(m.id).state : null }));
+      return json(res, 200, asks);
+    }
     if (req.method === "POST" && url.pathname === "/api/offer") return json(res, 200, await makeOffer(await readBody(req)));
     if (req.method === "POST" && url.pathname === "/api/ask") return json(res, 200, await makeAsk(await readBody(req)));
     if (req.method === "POST" && url.pathname === "/api/check") { const b = await readBody(req); return json(res, 200, await checkManifest(readManifest(String(b.id)))); }
@@ -82,7 +141,8 @@ export async function handler(req: http.IncomingMessage, res: http.ServerRespons
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  http.createServer(handler).listen(PORT, HOST, () => {
-    console.log(`credential-lab on http://${HOST === "0.0.0.0" ? "127.0.0.1" : HOST}:${PORT}  (hosted data URLs use ${PUBLIC_ORIGIN})`);
+  // A redirect response travels in the URL: allow larger request heads than Node's 16 kB default.
+  http.createServer({ maxHeaderSize: 256 * 1024 }, handler).listen(PORT, HOST, () => {
+    console.log(`credential-lab on http://${HOST === "0.0.0.0" ? "127.0.0.1" : HOST}:${PORT}  (QR codes, data and response addresses use ${PUBLIC_ORIGIN})`);
   });
 }

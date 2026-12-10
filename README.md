@@ -32,8 +32,9 @@ at run time. It never prints or stores them.
 | --- | --- |
 | `pnpm start` | Server and page. Binds to `127.0.0.1:8790` (`HOST`, `PORT`). |
 | `pnpm make --template <id> [--recipient <id>] [--issuer <id>] [--bad <case>] [--set KEY=value]` | Makes one credential or pass without the page. |
-| `pnpm make --ask <id> [--request-type CREDENTIAL\|ATTESTATION] [--data-type FULL_DATA\|PARTIAL_DATA]` | Makes one data request. |
-| `pnpm make --all [--recipient <id>]` | Every template, every bad case, every request in its three variants. |
+| `pnpm make --ask <id> [--request-type CREDENTIAL\|ATTESTATION] [--data-type FULL_DATA\|PARTIAL_DATA] [--response post\|redirect\|none]` | Makes one data request. `--response` picks the response address (default `post`). |
+| `pnpm make --all [--recipient <id>] [--response post\|redirect\|none]` | Every template, every bad case, every request in its three variants. |
+| `pnpm respond --id <request id> [--as <id>] [--offer <offer id>] [--tamper signature\|request]` | Plays the wallet without a phone: builds a share response with the wallet's own code and sends it to the request's response address (see "Share responses"). Needs `WALLET_DIR` at a wallet checkout with `src/redesign/credentials`. |
 | `pnpm check [--id <output id>]` | Proves each output (see below). Exit code 1 if any output is not as expected. |
 | `pnpm compat` | Reads every output with the wallet's installed library versions, runs the wallet's own validator files on it, and reports accept or reject per output. Exit code 1 on any difference, unexpected verdict or error. |
 | `pnpm pins` | Reports when a pinned Verus library commit is behind the remote head. |
@@ -85,7 +86,8 @@ to the test wallet's identity.
 ### Data requests (the other direction)
 
 Signed `GenericRequest` with one `UserDataRequest`, `encryptResponseToAddress` =
-the first Sapling address in the daemon wallet. When the daemon wallet has no
+the first Sapling address in the daemon wallet, and a response address (see "Share
+responses"). When the daemon wallet has no
 Sapling address, making a request fails with a clear message (the tool does not
 add one).
 
@@ -128,6 +130,55 @@ still find no stored credential.
 | `many-fields` | 18 extra standard identity fields (about 30 data fields, 40 leaves) | pass (stress case) |
 | `no-photo` | no photo leaf | pass (stress case) |
 
+## Share responses
+
+Each data request names where the wallet sends its signed answer: `<PUBLIC_ORIGIN>/response/<request id>`.
+
+| Response option (page, `--response`) | In the request | What the wallet does (`shareResponse.js`) |
+| --- | --- | --- |
+| `post` (default) | one `ResponseURI.TYPE_POST` | POSTs the signed `GenericResponse` bytes (`application/octet-stream`). |
+| `redirect` | one `ResponseURI.TYPE_REDIRECT` | Opens the URL with the response as base64url in the query parameter `i9JzVt59mAVHqjc8WAQJx7bEFAQ4ffuhrC` (`GENERIC_RESPONSE_DEEPLINK_VDXF_KEY`). The phone's browser shows a page with the result. |
+| `none` | no response URI | Signs the response and sends nothing (the earlier behaviour). |
+
+The server takes `POST /response/<id>` and `GET /response/<id>?…` from any machine (like `/data/`). It refuses an
+ID it did not make (404), a request made with `none` (404), a second response to the same request (409: make a new
+request to share again), more than 512 kB (413), and bytes that are not a `GenericResponse` (400; nothing is stored,
+so the request stays open). Every readable response is stored, also when checks fail.
+
+What the tool checks, in this order:
+
+1. **Signature.** Daemon `verifysignature` of the response hash (`getRawDataSha256`) against the signing identity at
+   the signature height, and `verusid-ts-client` `verifyGenericResponse` (signature, and `createdAt` close to the
+   signature block time).
+2. **Binding.** The wallet copies the request's `requestID` and puts the SHA-256 of the request (raw data, no
+   signature) in `requestHash` (`prepareGenericResponseForSigning.js`). Both must equal this request's. They are
+   inside the signed bytes. The response must be testnet.
+3. **Decryption.** The wallet encrypts the details to the request's `encryptResponseToAddress`
+   (`encryptGenericResponseDetails.js`): plaintext `VdxfUniValue[{DataDescriptor: {objectdata: <details>}}]`,
+   Sapling encryption with an ephemeral key, sent as one encrypted `DataDescriptor` (`flags 5`, `epk`) with
+   `FLAG_DETAILS_ARE_ENCRYPTED`. The address is the daemon wallet's own Sapling address, so daemon `decryptdata`
+   opens it with the wallet's key. If the daemon cannot (another address, key not in the wallet), the page says so,
+   shows the signer and the checks above, and shows no fields.
+4. **Each shared credential** (`DataResponse`): its `requestID` equals the UserDataRequest's, and the same checks
+   as `pnpm check` (issuer signature with library and daemon, leaf hashes and MMR root, keys signed, required labels,
+   expiry), plus: issued to the identity that signed the response, and it holds the request's search key.
+
+The result goes to `out/<request id>/response.json`: signer, each check as pass, fail or "not checked", and the shared
+fields with their values (photos as data URLs). It holds no keys. The page polls it and shows it under the request's
+QR code; the redirect page shows the same view.
+
+`pnpm respond` proves this path without a phone. It runs the wallet's own `buildShareResponse`,
+`encryptGenericResponseDetails`, `encryptDataDescriptor` and `prepareGenericResponseForSigning` with the wallet's
+library versions. Three steps differ from the phone:
+
+- the native `Tools.encryptVerusData` call is replaced by `tools/response-encryptor` (`verus_zfunc::encrypt_data`
+  from VerusCoin/librustzcash, copied from the deeplink-sim harness). Build it once:
+  `cargo build --release --manifest-path tools/response-encryptor/Cargo.toml`;
+- the daemon signs the response hash (`signdata`) instead of the wallet's offline key signing;
+- `fetch` sends it instead of axios or the phone's browser.
+
+`--tamper signature` flips a signature byte; `--tamper request` signs a response that names another request.
+
 ## What `check` proves
 
 A good output must give no failure reason. A bad case must fail for exactly its
@@ -152,7 +203,13 @@ recipient; the expiry date.
 
 For a data request: the request is valid, it has an encryption address, every
 search and requested key is a leaf of the credential that answers it, and a
-partial request names at least one requested key.
+partial request names at least one requested key. The response address is
+exactly one URI of the chosen type with the output's own `/response/<id>` URL
+(none for `none`), and the recorded request ID and hash equal the signed
+request's. A received response is listed in the notes. `pnpm compat` also
+reads the response URIs with the wallet's library and reports where the wallet
+sends the response (the wallet's `responseUriOf` when `WALLET_DIR` has the
+credential redesign, else the same rule).
 
 It also re-derives every test key with `getvdxfid`.
 
@@ -234,6 +291,35 @@ All other fields use the standard keys from `verus-typescript-primitives`
 (`IDENTITY_FIRSTNAME`, `IDENTITY_DRIVINGLICENCE_IDNUMBER`, `IDENTITY_OVER18`, …).
 The page shows the key name and i-address under each field.
 
+## Phone use
+
+Start the tool for a phone on the home network (this Mac is `192.168.2.19`):
+
+```sh
+HOST=0.0.0.0 PUBLIC_ORIGIN=http://192.168.2.19:8790 corepack pnpm start
+```
+
+Open `http://127.0.0.1:8790` on the Mac. Every QR code, download URL and response address then uses
+`PUBLIC_ORIGIN`. The page answers only this Mac; the phone reaches only `/data/`, `/response/` and the result page.
+
+1. Put the phone's VerusID in **Recipient identity** at the top of the page (name@ or i-address). It is used for
+   every credential and pass you make. To give an offer to another ID, change the field and select
+   **Make again for the recipient above**.
+2. Make a credential, scan the QR code with the phone. Select the QR code or **Show full screen** to show one large
+   code on a white screen (Esc closes it); this reads well at arm's length.
+3. Make a data request on the **Data request** tab and scan it. The panel under the QR code says "Waiting for the
+   response…" and changes to the result when the phone shares. **Share requests** lists earlier requests and their
+   state; select one to bring it into focus. `http://127.0.0.1:8790/#ask=<request id>` opens one directly.
+
+The origin is part of each signed request, so outputs made before a change of `PUBLIC_ORIGIN` keep the old address:
+make them again.
+
+**POST over plain http.** The wallet sends a POST to an `http://` address only when its build sets
+`ALLOW_HTTP_GENERIC_RESPONSE_POSTS` to `true`. In the wallet source (`env/main.ios.json`, `env/main.android.json`,
+checked 2026-12-10) it is `false`: the wallet then refuses with "Response POST URLs must use HTTPS." and sends
+nothing. Use a build with the flag set, put HTTPS in front of the tool, or use `redirect`, which works over http
+(the phone's browser opens the address).
+
 ## How a phone or simulator reaches the hosted data
 
 The data URL inside each deeplink is `PUBLIC_ORIGIN/data/<id>`. The URL is part
@@ -243,7 +329,7 @@ of the signed request, so set the origin **before** you make the output.
 | --- | --- | --- |
 | iOS simulator on this Mac | `pnpm start` | Default origin `http://127.0.0.1:8790` works. |
 | Android emulator | `PUBLIC_ORIGIN=http://10.0.2.2:8790 pnpm start` | `10.0.2.2` is the host loopback inside the emulator. Emulator on another machine: use `adb reverse tcp:8790 tcp:8790` and the default origin, or a LAN origin as below. |
-| Physical phone on the LAN | `HOST=0.0.0.0 PUBLIC_ORIGIN=http://<mac-lan-ip>:8790 pnpm start` | Only `GET /data/<id>` answers other machines; the page and make/check routes answer only `127.0.0.1`. |
+| Physical phone on the LAN | `HOST=0.0.0.0 PUBLIC_ORIGIN=http://<mac-lan-ip>:8790 pnpm start` | Only `GET /data/<id>`, `/response/<id>` and the result page files answer other machines; the page and make/check routes answer only `127.0.0.1`. |
 
 The page and the make/check routes also refuse a request whose `Host` header is
 not `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` (stops DNS

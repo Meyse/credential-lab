@@ -5,7 +5,7 @@ import QRCode from "qrcode";
 import { OUT_DIR, PUBLIC_ORIGIN } from "./config.js";
 import { encodePacket, sha256, signAttestation } from "./attestation.js";
 import { askKeys, getAsk, walletAccepts } from "./asks.js";
-import { credentialOfferDetails, sha256hex, signRequest, userDataDetails, type UserDataAsk } from "./request.js";
+import { credentialOfferDetails, parseResponseMode, responseURIsFor, sha256hex, signRequest, userDataDetails, type ResponseMode, type UserDataAsk } from "./request.js";
 import { assertTestnet, getIdentity, rpc } from "./rpc.js";
 import { getTemplate, STRESS_FIELDS, type Field } from "./templates.js";
 import { DEFAULT_VISUALS } from "./visuals.js";
@@ -60,6 +60,8 @@ export type Manifest = {
   dir?: string;
   /** Requests only: request type, data type, and whether today's wallet validator accepts the variant. */
   requestType?: UserDataAsk["requestType"]; dataType?: UserDataAsk["dataType"]; walletAccepts?: boolean;
+  /** Requests only: where the wallet sends its response, the address, and what binds a response to this request. */
+  response?: ResponseMode; responseUrl?: string; requestID?: string; requestHash?: string; userDataRequestID?: string; encryptTo?: string;
 };
 
 const day = 86_400_000;
@@ -77,7 +79,8 @@ async function writeOutput(m: Omit<Manifest, "deeplinkChars">, packetHex?: strin
   if (packetHex) fs.writeFileSync(path.join(dir, "data.hex"), packetHex);
   fs.writeFileSync(path.join(dir, "deeplink.txt"), m.deeplink);
   const qrFile = path.join(dir, "qr.png");
-  await QRCode.toFile(qrFile, m.deeplink, { errorCorrectionLevel: "L", margin: 2, scale: 4 });
+  // Large modules and a full quiet zone, so a phone camera reads it from the Mac screen at arm's length.
+  await QRCode.toFile(qrFile, m.deeplink, { errorCorrectionLevel: "L", margin: 4, scale: 8 });
   fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest, null, 2));
   return { ...manifest, qrFile };
 }
@@ -120,7 +123,7 @@ export async function makeOffer(input: OfferInput) {
   }, packet.toString("hex"));
 }
 
-export type AskInput = { template: string; signer?: string; dataType?: UserDataAsk["dataType"]; requestType?: UserDataAsk["requestType"]; encryptTo?: string };
+export type AskInput = { template: string; signer?: string; dataType?: UserDataAsk["dataType"]; requestType?: UserDataAsk["requestType"]; encryptTo?: string; response?: ResponseMode };
 
 /** Makes a signed UserDataRequest (the verifier asks the wallet to share data). */
 export async function makeAsk(input: AskInput) {
@@ -134,11 +137,16 @@ export async function makeAsk(input: AskInput) {
   const keys = askKeys(t.id, dataType);
   const ask: UserDataAsk = { requestType, dataType, keys: keys.search, ...(keys.requested.length ? { requestedKeys: keys.requested } : {}) };
   const encryptTo = input.encryptTo ? assertSaplingAddress(input.encryptTo) : pickEncryptAddress(await rpc<string[]>("z_listaddresses"));
-  const request = await signRequest(userDataDetails(ask), signer.address, { encryptTo });
+  const response = parseResponseMode(input.response);
   const id = `${t.id}-${requestType.toLowerCase()}-${dataType.toLowerCase().replace("_data", "")}-${randomBytes(4).toString("hex")}`;
+  const responseUrl = `${PUBLIC_ORIGIN}/response/${id}`;
+  const request = await signRequest(userDataDetails(ask), signer.address, { encryptTo, responseURIs: responseURIsFor(response, responseUrl) });
+  const detail = request.details[0] as any;
   return writeOutput({
     id, type: "ask", template: t.id, badCase: "none", expected: { pass: true }, issuer: signer.address, deeplink: request.toWalletDeeplinkUri(),
     createdAt: Math.floor(Date.now() / 1000), requestType, dataType, walletAccepts: walletAccepts({ requestType, dataType }),
+    response, ...(response === "none" ? {} : { responseUrl }), requestID: request.requestID!.toIAddress(), requestHash: request.getRawDataSha256().toString("hex"),
+    userDataRequestID: detail.data.requestID?.toIAddress(), encryptTo,
   });
 }
 

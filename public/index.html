@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Credential Lab</title>
+<link rel="stylesheet" href="/result.css">
 <style>
   :root { --bg: #f6f6f4; --card: #fff; --text: #1c1c1f; --muted: #6b6b70; --line: #e2e2de; --accent: #1c1c1f; --ok: #1f7a4d; --bad: #b3261e; }
   @media (prefers-color-scheme: dark) { :root { --bg: #151517; --card: #1e1e21; --text: #ececee; --muted: #9a9aa0; --line: #313136; --accent: #ececee; --ok: #6fcf97; --bad: #ff8a80; } }
@@ -33,7 +34,21 @@
   button.primary { background: var(--accent); color: var(--bg); border: 0; border-radius: 8px; padding: 10px 16px; font: inherit; font-weight: 600; cursor: pointer; }
   button.secondary { background: transparent; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; font: inherit; cursor: pointer; }
   button:disabled { opacity: .5; cursor: default; }
-  .result img { width: 100%; max-width: 320px; image-rendering: pixelated; background: #fff; border-radius: 8px; display: block; margin: 0 auto 12px; }
+  .result img.qr { width: 100%; max-width: 440px; image-rendering: pixelated; background: #fff; border-radius: 8px; display: block; margin: 0 auto 12px; cursor: zoom-in; }
+  .setup { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: end; margin-bottom: 20px; }
+  @media (max-width: 820px) { .setup { grid-template-columns: 1fr; } }
+  .setup .origin { font-size: 13px; color: var(--muted); }
+  .setup .origin strong { color: var(--text); font-weight: 600; }
+  .focus { position: fixed; inset: 0; background: #fff; color: #1c1c1f; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; z-index: 10; }
+  .focus img { width: min(88vh, 94vw); height: min(88vh, 94vw); image-rendering: pixelated; }
+  .focus .bar { display: flex; gap: 16px; align-items: center; font-size: 15px; }
+  .focus button { background: transparent; color: #1c1c1f; border: 1px solid #c9c9c4; border-radius: 8px; padding: 8px 14px; font: inherit; cursor: pointer; }
+  .response { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 16px; }
+  .response h2 { font-size: 15px; margin: 0 0 8px; }
+  .asks { margin-top: 16px; }
+  .asks button { display: grid; grid-template-columns: 1fr auto; gap: 8px; width: 100%; text-align: left; background: transparent; color: var(--text); border: 1px solid transparent; border-radius: 8px; padding: 8px 10px; font: inherit; font-size: 14px; cursor: pointer; }
+  .asks button[aria-current="true"] { background: var(--bg); border-color: var(--line); }
+  .asks .st { color: var(--muted); font-size: 13px; }
   .muted { color: var(--muted); font-size: 13px; }
   .actions { display: flex; gap: 8px; margin: 8px 0 12px; flex-wrap: wrap; }
   .status { font-size: 14px; margin-top: 8px; min-height: 20px; }
@@ -46,6 +61,10 @@
 <main>
   <h1>Credential Lab</h1>
   <p class="lead">Signed VRSCTEST test credentials, passes and data requests as a QR code and a <code>verus://</code> deeplink. Test data only.</p>
+  <div class="setup card">
+    <div><label for="recipient">Recipient identity (the phone's VerusID: name@ or i-address)</label><input id="recipient" autocomplete="off" spellcheck="false"></div>
+    <div class="origin" id="origin"></div>
+  </div>
   <div class="tabs" role="tablist">
     <button role="tab" aria-selected="true" data-tab="offer">Credential or pass</button>
     <button role="tab" aria-selected="false" data-tab="ask">Data request</button>
@@ -54,10 +73,7 @@
   <section id="tab-offer" class="grid">
     <form class="card" id="offer-form">
       <div class="row"><label for="template">Template</label><select id="template"></select></div>
-      <div class="two">
-        <div class="row"><label for="issuer">Issuer identity</label><select id="issuer"></select></div>
-        <div class="row"><label for="recipient">Recipient identity</label><input id="recipient" autocomplete="off" spellcheck="false"></div>
-      </div>
+      <div class="row"><label for="issuer">Issuer identity</label><select id="issuer"></select></div>
       <div class="two">
         <div class="row"><label for="issue">Issue date</label><input id="issue" type="date"></div>
         <div class="row"><label for="expiry">Expiry date</label><input id="expiry" type="date"></div>
@@ -83,12 +99,25 @@
           <option value="ATTESTATION PARTIAL_DATA">Attestation, partial data (today's wallet refuses)</option>
         </select></div>
       </div>
+      <div class="row"><label for="response-mode">Response</label><select id="response-mode">
+        <option value="post">Send to this tool by POST (default)</option>
+        <option value="redirect">Send to this tool by redirect (the phone opens a page)</option>
+        <option value="none">No response address (the wallet signs and sends nothing)</option>
+      </select><div class="muted" style="margin-top:4px">A POST to an http:// address needs a wallet build with ALLOW_HTTP_GENERIC_RESPONSE_POSTS set to true. Redirect works over http.</div></div>
       <button class="primary" type="submit">Make request</button>
       <div class="status" id="ask-status"></div>
     </form>
-    <div class="card result" id="ask-result" hidden></div>
+    <div>
+      <div class="card result" id="ask-result" hidden></div>
+      <div class="card asks" id="asks" hidden><h2>Share requests</h2><div id="ask-list"></div></div>
+    </div>
   </section>
+  <div class="focus" id="focus" hidden role="dialog" aria-label="QR code">
+    <img id="focus-img" alt="QR code">
+    <div class="bar"><span id="focus-title"></span><button type="button" id="focus-close">Close (Esc)</button></div>
+  </div>
 </main>
+<script src="/result.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const el = (tag, { dataset, ...props } = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); Object.assign(e.dataset, dataset || {}); e.append(...kids); return e; };
@@ -109,10 +138,20 @@ function renderTemplate() {
     el("div", { className: "key", textContent: `${f.ref}  ${f.key}` }))));
   $("make-offer").textContent = t.kind === "pass" ? "Make pass" : "Make credential";
 }
-function showResult(box, m, extra) {
-  const deeplink = el("textarea", { rows: 5, readOnly: true, value: m.deeplink });
+function openFocus(m) {
+  $("focus-img").src = `/out/${m.id}/qr.png`;
+  $("focus-title").textContent = `${m.id} · ${m.deeplinkChars} characters`;
+  $("focus").hidden = false;
+}
+$("focus-close").onclick = () => ($("focus").hidden = true);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("focus").hidden = true; });
+
+function showResult(box, m, extra, more = []) {
+  const deeplink = el("textarea", { rows: 4, readOnly: true, value: m.deeplink });
   const copy = el("button", { className: "secondary", type: "button", textContent: "Copy deeplink" });
   copy.onclick = async () => { await navigator.clipboard.writeText(m.deeplink); copy.textContent = "Copied"; setTimeout(() => (copy.textContent = "Copy deeplink"), 1500); };
+  const large = el("button", { className: "secondary", type: "button", textContent: "Show full screen" });
+  large.onclick = () => openFocus(m);
   const check = el("button", { className: "secondary", type: "button", textContent: "Check" });
   const status = el("div", { className: "status" });
   const notes = el("ul", { className: "notes" });
@@ -125,17 +164,65 @@ function showResult(box, m, extra) {
     status.textContent = `${r.pass ? "Pass" : `Fail: ${r.reasons.join(", ")}`} (expected ${r.expected.pass ? "pass" : `fail: ${r.expected.reason}`})`;
     notes.replaceChildren(...r.notes.map((n) => el("li", { textContent: n })));
   };
-  box.replaceChildren(
-    el("img", { src: `/out/${m.id}/qr.png?${Date.now()}`, alt: "QR code for the deeplink" }),
+  const img = el("img", { className: "qr", src: `/out/${m.id}/qr.png?${Date.now()}`, alt: "QR code for the deeplink. Select to show it full screen." });
+  img.onclick = () => openFocus(m);
+  box.replaceChildren(img,
     el("div", { className: "muted", textContent: `${m.id} · ${m.deeplinkChars} characters` }),
     extra ? el("div", { className: "muted", textContent: extra }) : "",
-    el("div", { className: "actions" }, copy, check),
+    el("div", { className: "actions" }, large, ...more, copy, check),
     deeplink, status, notes);
   box.hidden = false;
+}
+
+let watching = null;
+async function watchResponse(m, panel) {
+  const me = (watching = m.id);
+  for (;;) {
+    const s = await fetch(`/api/response/${m.id}`).then((r) => r.json()).catch(() => null);
+    if (watching !== me) return;
+    if (s && !s.error) panel.replaceChildren(el("h2", { textContent: "Response" }), renderResponse(s));
+    if (s && s.state === "received") { loadAsks(); return; }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
+function showAsk(m) {
+  const extra = `${m.walletAccepts ? "Today's wallet accepts this request." : "Today's wallet refuses this request: it accepts only Credential with full data."} ${m.response === "none" || !m.response ? "No response address: the wallet signs and sends nothing." : `Response by ${m.response === "post" ? "POST" : "redirect"} to ${m.responseUrl}`}`;
+  showResult($("ask-result"), m, extra);
+  watching = null;
+  if (m.response && m.response !== "none") {
+    const panel = el("div", { className: "response" });
+    $("ask-result").append(panel);
+    watchResponse(m, panel);
+  }
+  document.querySelectorAll("#ask-list button").forEach((b) => b.setAttribute("aria-current", String(b.dataset.id === m.id)));
+}
+async function loadAsks() {
+  const list = await fetch("/api/asks").then((r) => r.json()).catch(() => []);
+  if (!Array.isArray(list) || !list.length) { $("asks").hidden = true; return; }
+  const label = { waiting: "Waiting", checking: "Checking", received: "Received" };
+  const current = $("ask-result").hidden ? null : $("ask-result").querySelector(".muted")?.textContent.split(" ")[0];
+  $("ask-list").replaceChildren(...list.map((m) => {
+    const b = el("button", { type: "button", dataset: { id: m.id } },
+      el("span", { textContent: `${options.asks.find((a) => a.id === m.template)?.title ?? m.template} · ${new Date(m.createdAt * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` }),
+      el("span", { className: "st", textContent: m.responseState ? label[m.responseState] : "No response address" }));
+    b.setAttribute("aria-current", String(m.id === current));
+    b.onclick = () => showAsk(m);
+    return b;
+  }));
+  $("asks").hidden = false;
 }
 async function post(url, body) {
   const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const j = await r.json(); if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`); return j;
+}
+function showOffer(m, body) {
+  const again = el("button", { className: "secondary", type: "button", textContent: "Make again for the recipient above" });
+  again.onclick = async () => {
+    again.disabled = true; again.textContent = "Signing…";
+    try { showOffer(await post("/api/offer", { ...body, recipient: $("recipient").value.trim() }), { ...body, recipient: $("recipient").value.trim() }); }
+    catch (err) { again.disabled = false; again.textContent = `Failed: ${err.message}`; }
+  };
+  showResult($("offer-result"), m, `For ${m.recipient} · hosted data: ${m.dataUrl}`, [again]);
 }
 $("offer-form").onsubmit = async (e) => {
   e.preventDefault();
@@ -143,7 +230,7 @@ $("offer-form").onsubmit = async (e) => {
   const body = { template: $("template").value, issuer: $("issuer").value, recipient: $("recipient").value.trim(), issueDate: $("issue").value, expiryDate: $("expiry").value, values,
     badCase: document.querySelector("input[name=case]:checked").value };
   $("offer-status").className = "status"; $("offer-status").textContent = "Signing with the daemon…"; $("make-offer").disabled = true;
-  try { const m = await post("/api/offer", body); $("offer-status").textContent = ""; showResult($("offer-result"), m, `Hosted data: ${m.dataUrl}`); }
+  try { const m = await post("/api/offer", body); $("offer-status").textContent = ""; showOffer(m, body); }
   catch (err) { $("offer-status").className = "status bad"; $("offer-status").textContent = err.message; }
   finally { $("make-offer").disabled = false; }
 };
@@ -151,7 +238,7 @@ $("ask-form").onsubmit = async (e) => {
   e.preventDefault();
   $("ask-status").className = "status"; $("ask-status").textContent = "Signing…";
   const [requestType, dataType] = $("variant").value.split(" ");
-  try { const m = await post("/api/ask", { template: $("ask").value, signer: $("signer").value, requestType, dataType }); $("ask-status").textContent = ""; showResult($("ask-result"), m, m.walletAccepts ? "Today's wallet accepts this request." : "Today's wallet refuses this request: it accepts only Credential with full data."); }
+  try { const m = await post("/api/ask", { template: $("ask").value, signer: $("signer").value, requestType, dataType, response: $("response-mode").value }); $("ask-status").textContent = ""; await loadAsks(); showAsk(m); }
   catch (err) { $("ask-status").className = "status bad"; $("ask-status").textContent = err.message; }
 };
 document.querySelectorAll(".tabs button").forEach((b) => (b.onclick = () => {
@@ -165,6 +252,7 @@ document.querySelectorAll(".tabs button").forEach((b) => (b.onclick = () => {
   $("template").replaceChildren(group("Credentials", "credential"), group("Passes", "pass"));
   $("template").onchange = renderTemplate;
   $("recipient").value = options.defaultRecipient;
+  $("origin").replaceChildren("QR codes, data and response addresses use ", el("strong", { textContent: options.publicOrigin }), ". A phone must reach this address (see README: phone use).");
   $("cases").replaceChildren(...options.badCases.map((c, i) => el("label", {},
     el("input", { type: "radio", name: "case", value: c.id, checked: i === 0 }),
     c.id === "none" ? "Good" : c.id[0].toUpperCase() + c.id.slice(1).replace(/-/g, " "))));
@@ -172,6 +260,14 @@ document.querySelectorAll(".tabs button").forEach((b) => (b.onclick = () => {
   $("ask").onchange = () => { const a = options.asks.find((x) => x.id === $("ask").value); fillIdentities($("signer"), a.defaultSigner); $("variant").value = `${a.ask.requestType} ${a.ask.dataType}`; };
   $("ask").onchange();
   renderTemplate();
+  await loadAsks();
+  // #ask opens the data request tab; #ask=<id> also shows that request.
+  const hash = /^#ask(?:=([a-z0-9-]+))?$/.exec(location.hash);
+  if (hash) {
+    document.querySelector('.tabs button[data-tab="ask"]').click();
+    const b = hash[1] && document.querySelector(`#ask-list button[data-id="${hash[1]}"]`);
+    if (b) b.click();
+  }
 })();
 </script>
 </body>

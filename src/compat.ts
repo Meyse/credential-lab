@@ -47,6 +47,18 @@ function walletVerdict(old: any, m: Manifest): string {
   }
 }
 
+/**
+ * Where the wallet sends its response for this request: the wallet's own responseUriOf (shareResponse.js: POST
+ * first, else redirect) when the checkout has the credential redesign, else the same rule written here.
+ */
+function walletResponseUri(old: any): { pick: any; how: string } {
+  const file = "src/redesign/credentials/shareResponse";
+  if (fs.existsSync(path.join(WALLET, `${file}.js`))) return { pick: loadWalletFile(file).responseUriOf(old), how: "wallet shareResponse.js" };
+  const list = old.responseURIs ?? [];
+  const pick = list.find((u: any) => u.type.eq(OLD.ResponseURI.TYPE_POST)) ?? list.find((u: any) => u.type.eq(OLD.ResponseURI.TYPE_REDIRECT)) ?? null;
+  return { pick, how: "rule of shareResponse.js; this checkout has no shareResponse.js" };
+}
+
 function lockPin(name: string): string {
   const lock = fs.readFileSync(path.join(WALLET, "pnpm-lock.yaml"), "utf8");
   return new RegExp(`${name}@https://codeload.github.com/VerusCoin/${name}/tar.gz/([0-9a-f]{7})`).exec(lock)?.[1] ?? "unknown";
@@ -74,6 +86,13 @@ async function compare(m: Manifest, oldClient: any): Promise<string[]> {
 
   if (m.type === "ask") {
     if (!(old.details[0] instanceof OLD.UserDataRequestOrdinalVDXFObject)) issues.push("old library does not read the detail as a UserDataRequest");
+    const uris = (r: any) => (r.hasResponseURIs() ? r.responseURIs ?? [] : []).map((u: any) => `${u.type.toString()} ${u.getUriString()}`);
+    if (JSON.stringify(uris(old)) !== JSON.stringify(uris(fresh))) issues.push("old library reads different response URIs");
+    const { pick, how } = walletResponseUri(old);
+    const got = pick ? (pick.type.eq(OLD.ResponseURI.TYPE_POST) ? "post" : "redirect") : "none";
+    const want = m.response ?? "none";
+    const ok = got === want && (!pick || pick.getUriString() === m.responseUrl);
+    issues.push(`${ok ? "WALLET" : "WALLET-UNEXPECTED"} response delivery (${how}): ${got}${pick ? ` to ${pick.getUriString()}` : ""} (expected ${want})`);
     return issues;
   }
 
