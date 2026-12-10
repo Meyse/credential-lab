@@ -9,7 +9,9 @@ import { DEFAULT_RECIPIENT, TEMPLATES } from "./templates.js";
 const usage = `Usage:
   pnpm make --template <id> [--recipient <id>] [--issuer <id>] [--bad <case>] [--set KEY=value ...]
   pnpm make --ask <id> [--signer <id>] [--request-type CREDENTIAL|ATTESTATION] [--data-type FULL_DATA|PARTIAL_DATA] [--response post|redirect|none]
-  pnpm make --all [--recipient <id>] [--response post|redirect|none]   every template (good) + every bad case + every request variant
+  pnpm make --all [--recipient <id>] [--issuer <id>] [--signer <id>] [--response post|redirect|none]
+                                         every template (good) + every bad case + every request variant;
+                                         --issuer signs every credential and, without --signer, every request
   pnpm check [--id <output id> ...]      check outputs (default: all in out/)
 Templates: ${TEMPLATES.map((t) => t.id).join(", ")}
 Requests:  ${ASKS.map((a) => a.id).join(", ")}
@@ -20,9 +22,9 @@ async function make(v: Record<string, any>) {
   if (v.response !== undefined) parseResponseMode(v.response);
   const out: any[] = [];
   if (v.all) {
-    for (const t of TEMPLATES) out.push(await makeOffer({ template: t.id, recipient }));
-    for (const bad of BAD_CASES.filter((b) => b !== "none")) out.push(await makeOffer({ template: bad === "no-photo" || bad === "long-names" ? "uk-passport" : "uk-driving-licence", recipient, badCase: bad }));
-    for (const a of ASKS) for (const variant of ASK_VARIANTS) out.push(await makeAsk({ template: a.id, ...variant, response: v.response }));
+    for (const t of TEMPLATES) out.push(await makeOffer({ template: t.id, issuer: v.issuer, recipient }));
+    for (const bad of BAD_CASES.filter((b) => b !== "none")) out.push(await makeOffer({ template: bad === "no-photo" || bad === "long-names" ? "uk-passport" : "uk-driving-licence", issuer: v.issuer, recipient, badCase: bad }));
+    for (const a of ASKS) for (const variant of ASK_VARIANTS) out.push(await makeAsk({ template: a.id, signer: v.signer ?? v.issuer, ...variant, response: v.response }));
   } else if (v.ask) {
     out.push(await makeAsk({ template: v.ask, signer: v.signer, requestType: v["request-type"], dataType: v["data-type"], response: v.response }));
   } else if (v.template) {

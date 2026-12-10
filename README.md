@@ -1,20 +1,110 @@
 # credential-lab
 
-A local tool that makes signed **test** credentials, passes and data requests on
-**VRSCTEST** and gives each one as a QR code and a `verus://` deeplink. Use it to
-test how a wallet receives, shows and shares credentials.
+A local test tool for the credential flows of Valu Wallet. It plays the two
+parties the wallet talks to:
 
-VRSCTEST only. The tool refuses to run when the daemon is not VRSCTEST: the only
-way to get the RPC credentials (`src/rpc.ts`) first asks the daemon for its chain
-and stops unless it is VRSCTEST, so no RPC path (make, check, compat, the server)
-can skip the check. All names and values are test data. Issuer display names say
-"TEST … (not real)".
+- an **issuer**, which gives the wallet a signed credential or pass;
+- a **verifier**, which asks the wallet to share a credential and checks the answer.
+
+Each output is a QR code and a `verus://` deeplink. Scan the QR code with the
+wallet, or open the deeplink on the device.
+
+**VRSCTEST only.** The tool signs with the identities of your local VRSCTEST
+daemon. It refuses to run when the daemon is on another chain: the only way to
+get the RPC credentials (`src/rpc.ts`) first asks the daemon for its chain and
+stops unless it is VRSCTEST. All names and values are test data. Issuer display
+names say "TEST … (not real)".
+
+## The parts
+
+| Part | Command | Use |
+| --- | --- | --- |
+| Page and server | `pnpm start` | Make credentials, passes and data requests in the browser. The server hosts the credential data and receives the wallet's share responses. |
+| Make | `pnpm make` | The same outputs from the command line. |
+| Check | `pnpm check` | Proves each output: signatures, hashes, MMR, labels, recipient, expiry. A bad case must fail for exactly its intended reason. |
+| Compat | `pnpm compat` | Reads each output with the library versions and validator files of a Valu Wallet checkout, and reports what that wallet accepts. |
+| Respond | `pnpm respond` | Plays the wallet without a phone: makes a share response with the wallet's own code and sends it to the tool. |
+| Pins | `pnpm pins` | Reports when a pinned Verus library commit is behind the remote head. |
+
+## How it works with Valu Wallet
+
+The wallet side is the credential redesign in
+[Meyse/valu-wallet](https://github.com/Meyse/valu-wallet), branch
+`claude/credentials-v1` (`src/redesign/credentials`). Use a build of that branch
+with a testnet account that holds a VerusID on VRSCTEST.
+
+**Receive a credential or pass (issuer to wallet)**
+
+1. On the page, put the wallet's VerusID in **Recipient identity**, select a
+   template and select **Make credential**.
+2. The tool signs the fields as an attestation, hosts the data at
+   `<origin>/data/<id>`, and signs a `GenericRequest` that names the recipient,
+   the data URL and the data hash.
+3. In the wallet, select the scan button on Home and scan the code (or paste or
+   open the deeplink).
+4. The wallet downloads the data and checks the hash, the MMR, the issuer
+   signature, the recipient and the expiry date. A good offer shows **Accept for
+   this ID**. A bad one shows the reason and only **Close**.
+5. After Accept, the credential is in the Credentials tab.
+
+**Share a credential (verifier to wallet and back)**
+
+1. On the **Data request** tab, select a request and select **Make request**.
+2. The tool signs a `GenericRequest` with one `UserDataRequest`, an encryption
+   address and a response address (`<origin>/response/<id>`).
+3. Scan the code with the wallet. The wallet shows who asks, what they ask, the
+   ID that answers and each field that leaves the wallet.
+4. After **Send**, the wallet encrypts the credential to the request's address,
+   signs the response and sends it to the response address.
+5. The tool verifies the signature, decrypts the response and checks the shared
+   credential. The page shows the result under the QR code.
+
+The bad cases (expired, wrong recipient, broken signature, wrong hash) and the
+stress cases (long names, many fields, no photo) test the wallet's refusals and
+layout.
+
+Two commands read wallet source directly. They need `WALLET_DIR`: the path of a
+Valu Wallet checkout with its dependencies installed (default `~/dev/valu-wallet`).
+
+- `pnpm compat` runs the wallet's validators (`src/utils/deeplink/validator`) and
+  `validateMmr.js` on every output. `main` of Meyse/valu-wallet works.
+- `pnpm respond` runs the wallet's share code. It needs the
+  `claude/credentials-v1` branch.
+
+Both only read the checkout.
+
+## What you need
+
+- Node 22 (`.nvmrc`) and pnpm through Corepack.
+- A running **VRSCTEST** daemon (`verusd -chain=vrsctest`) on the same machine.
+  The tool does not start, stop or configure the daemon.
+- At least one VerusID in the daemon wallet that the wallet can sign for
+  (`verus -chain=vrsctest listidentities` shows `"cansignfor": true`). This ID is
+  your issuer and verifier. Signing is free; the tool sends no transaction.
+- For data requests: one Sapling address (`zs1…`) in the daemon wallet. The
+  wallet encrypts its response to it. The tool does not add one
+  (`z_getnewaddress sapling`).
+- For `pnpm respond` only: a Rust toolchain, to build `tools/response-encryptor`.
+
+The tool reads the RPC user, password and port from the daemon's own config at
+run time. It never prints or stores them. The default path is the macOS one,
+`~/Library/Application Support/Komodo/vrsctest/vrsctest.conf`. On another system,
+set `VRSCTEST_CONF` to the file (Linux: usually `~/.komodo/vrsctest/vrsctest.conf`).
+
+**Issuers.** The templates name default issuers (`verification@`, `EuroID@`,
+`test1@`, `test2@`, `test3@`: short names for IDs of the author's test wallet).
+Your daemon wallet does not hold their keys, so select your own ID:
+
+- On the page, **Issuer identity** and **Requesting identity** list the IDs your
+  daemon can sign for. When the default is not in the list, the first of your IDs
+  is selected.
+- On the command line, pass `--issuer <id>` (credentials and passes) and
+  `--signer <id>` (data requests). With `make --all`, `--issuer` is used for both.
+  An i-address always works; a name must be the full on-chain name.
+
+The wallet shows the on-chain name of the ID that signed.
 
 ## Start
-
-Needs Node 22, pnpm through Corepack, and the VRSCTEST daemon running on this Mac
-(`~/dev/verus-cli/verus -chain=vrsctest`). The tool does not start, stop or
-configure the daemon.
 
 ```sh
 nvm use
@@ -22,9 +112,8 @@ corepack pnpm install --frozen-lockfile
 corepack pnpm start          # http://127.0.0.1:8790
 ```
 
-The tool reads the RPC user, password and port from the daemon's own config
-(`~/Library/Application Support/Komodo/vrsctest/vrsctest.conf`, or `VRSCTEST_CONF`)
-at run time. It never prints or stores them.
+Open `http://127.0.0.1:8790`. Before you make an output for a device, read
+"Devices" below: the address the device uses is part of each signed output.
 
 ### Commands
 
@@ -32,9 +121,9 @@ at run time. It never prints or stores them.
 | --- | --- |
 | `pnpm start` | Server and page. Binds to `127.0.0.1:8790` (`HOST`, `PORT`). |
 | `pnpm make --template <id> [--recipient <id>] [--issuer <id>] [--bad <case>] [--set KEY=value]` | Makes one credential or pass without the page. |
-| `pnpm make --ask <id> [--request-type CREDENTIAL\|ATTESTATION] [--data-type FULL_DATA\|PARTIAL_DATA] [--response post\|redirect\|none]` | Makes one data request. `--response` picks the response address (default `post`). |
-| `pnpm make --all [--recipient <id>] [--response post\|redirect\|none]` | Every template, every bad case, every request in its three variants. |
-| `pnpm respond --id <request id> [--as <id>] [--offer <offer id>] [--tamper signature\|request]` | Plays the wallet without a phone: builds a share response with the wallet's own code and sends it to the request's response address (see "Share responses"). Needs `WALLET_DIR` at a wallet checkout with `src/redesign/credentials`. |
+| `pnpm make --ask <id> [--signer <id>] [--request-type CREDENTIAL\|ATTESTATION] [--data-type FULL_DATA\|PARTIAL_DATA] [--response post\|redirect\|none]` | Makes one data request. `--response` picks the response address (default `post`). |
+| `pnpm make --all [--recipient <id>] [--issuer <id>] [--signer <id>] [--response post\|redirect\|none]` | Every template, every bad case, every request in its three variants. |
+| `pnpm respond --id <request id> [--as <id>] [--offer <offer id>] [--tamper signature\|request]` | Plays the wallet without a phone: builds a share response with the wallet's own code and sends it to the request's response address (see "Share responses"). The daemon wallet must hold the answering ID. |
 | `pnpm check [--id <output id>]` | Proves each output (see below). Exit code 1 if any output is not as expected. |
 | `pnpm compat` | Reads every output with the wallet's installed library versions, runs the wallet's own validator files on it, and reports accept or reject per output. Exit code 1 on any difference, unexpected verdict or error. |
 | `pnpm pins` | Reports when a pinned Verus library commit is behind the remote head. |
@@ -79,9 +168,10 @@ expiry date, card colour and logo, then the template fields.
 | `gym-pass` | pass | `test1@` | club, access tier, valid for |
 | `student-pass` | pass | `test2@` | institution, valid for |
 
-The page lets you pick any wallet identity as issuer and edit every value. The
-default recipient is `TestAlice@` (`iQjVunnXvHswZhmNnqT4ucbRmvDkr5hBAg`). Set it
-to the test wallet's identity.
+The page lets you select any ID of the daemon wallet as issuer and edit every
+value. The default recipient is `TestAlice@` (`iQjVunnXvHswZhmNnqT4ucbRmvDkr5hBAg`).
+Set it to the VerusID of the test wallet: the wallet refuses a credential that is
+issued to another ID.
 
 ### Data requests (the other direction)
 
@@ -172,7 +262,7 @@ QR code; the redirect page shows the same view.
 library versions. Three steps differ from the phone:
 
 - the native `Tools.encryptVerusData` call is replaced by `tools/response-encryptor` (`verus_zfunc::encrypt_data`
-  from VerusCoin/librustzcash, copied from the deeplink-sim harness). Build it once:
+  from VerusCoin/librustzcash). Build it once:
   `cargo build --release --manifest-path tools/response-encryptor/Cargo.toml`;
 - the daemon signs the response hash (`signdata`) instead of the wallet's offline key signing;
 - `fetch` sends it instead of axios or the phone's browser.
@@ -291,55 +381,53 @@ All other fields use the standard keys from `verus-typescript-primitives`
 (`IDENTITY_FIRSTNAME`, `IDENTITY_DRIVINGLICENCE_IDNUMBER`, `IDENTITY_OVER18`, …).
 The page shows the key name and i-address under each field.
 
-## Phone use
+## Devices
 
-Start the tool for a phone on the home network (this Mac is `192.168.2.19`):
-
-```sh
-HOST=0.0.0.0 PUBLIC_ORIGIN=http://192.168.2.19:8790 corepack pnpm start
-```
-
-Open `http://127.0.0.1:8790` on the Mac. Every QR code, download URL and response address then uses
-`PUBLIC_ORIGIN`. The page answers only this Mac; the phone reaches only `/data/`, `/response/` and the result page.
-
-1. Put the phone's VerusID in **Recipient identity** at the top of the page (name@ or i-address). It is used for
-   every credential and pass you make. To give an offer to another ID, change the field and select
-   **Make again for the recipient above**.
-2. Make a credential, scan the QR code with the phone. Select the QR code or **Show full screen** to show one large
-   code on a white screen (Esc closes it); this reads well at arm's length.
-3. Make a data request on the **Data request** tab and scan it. The panel under the QR code says "Waiting for the
-   response…" and changes to the result when the phone shares. **Share requests** lists earlier requests and their
-   state; select one to bring it into focus. `http://127.0.0.1:8790/#ask=<request id>` opens one directly.
-
-The origin is part of each signed request, so outputs made before a change of `PUBLIC_ORIGIN` keep the old address:
-make them again.
-
-**POST over plain http.** The wallet sends a POST to an `http://` address only when its build sets
-`ALLOW_HTTP_GENERIC_RESPONSE_POSTS` to `true`. In the wallet source (`env/main.ios.json`, `env/main.android.json`,
-checked 2026-12-10) it is `false`: the wallet then refuses with "Response POST URLs must use HTTPS." and sends
-nothing. Use a build with the flag set, put HTTPS in front of the tool, or use `redirect`, which works over http
-(the phone's browser opens the address).
-
-## How a phone or simulator reaches the hosted data
-
-The data URL inside each deeplink is `PUBLIC_ORIGIN/data/<id>`. The URL is part
-of the signed request, so set the origin **before** you make the output.
+The data URL and the response address inside each output are
+`PUBLIC_ORIGIN/data/<id>` and `PUBLIC_ORIGIN/response/<id>`. They are part of the
+signed request, so set the origin **before** you make the output. Outputs made
+before a change of `PUBLIC_ORIGIN` keep the old address: make them again.
 
 | Device | Start with | Notes |
 | --- | --- | --- |
-| iOS simulator on this Mac | `pnpm start` | Default origin `http://127.0.0.1:8790` works. |
-| Android emulator | `PUBLIC_ORIGIN=http://10.0.2.2:8790 pnpm start` | `10.0.2.2` is the host loopback inside the emulator. Emulator on another machine: use `adb reverse tcp:8790 tcp:8790` and the default origin, or a LAN origin as below. |
-| Physical phone on the LAN | `HOST=0.0.0.0 PUBLIC_ORIGIN=http://<mac-lan-ip>:8790 pnpm start` | Only `GET /data/<id>`, `/response/<id>` and the result page files answer other machines; the page and make/check routes answer only `127.0.0.1`. |
+| iOS simulator on the same machine | `pnpm start` | The default origin `http://127.0.0.1:8790` works. |
+| Android emulator on the same machine | `PUBLIC_ORIGIN=http://10.0.2.2:8790 pnpm start` | `10.0.2.2` is the host loopback inside the emulator. Or run `adb reverse tcp:8790 tcp:8790` and keep the default origin. |
+| Phone on the same network | `HOST=0.0.0.0 PUBLIC_ORIGIN=http://<lan-ip>:8790 pnpm start` | `<lan-ip>` is the address of the machine that runs the tool. |
 
-The page and the make/check routes also refuse a request whose `Host` header is
-not `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` (stops DNS
-rebinding), and an API request whose `Origin` or `Sec-Fetch-Site` header shows
-another web page. So a web page open in a browser on this Mac cannot make the
-tool sign. Callers without those headers (`curl`, scripts) still work. Open the
-page at `http://127.0.0.1:8790`.
+Always open the page at `http://127.0.0.1:8790` on the machine that runs the
+tool. Other machines reach only `GET /data/<id>`, `/response/<id>` and the result
+page files.
 
-The wallet may refuse plain `http://` URLs outside development builds. If so, put
-an HTTPS tunnel or proxy in front of `/data/` only, and set `PUBLIC_ORIGIN` to it.
+On the page:
+
+1. Put the wallet's VerusID in **Recipient identity** at the top (name@ or
+   i-address). It is used for every credential and pass you make. To give an
+   offer to another ID, change the field and select **Make again for the
+   recipient above**.
+2. Make a credential and scan the QR code. Select the QR code or **Show full
+   screen** to show one large code on a white screen (Esc closes it). This reads
+   well at arm's length.
+3. Make a data request on the **Data request** tab and scan it. The panel under
+   the QR code says "Waiting for the response…" and changes to the result when
+   the wallet shares. **Share requests** lists earlier requests and their state;
+   select one to bring it into focus. `http://127.0.0.1:8790/#ask=<request id>`
+   opens one directly.
+
+**Plain http.** The wallet downloads credential data over `http://` only on
+testnet. It sends a response POST to an `http://` address only when its build
+sets `ALLOW_HTTP_GENERIC_RESPONSE_POSTS` to `true`. In the wallet source
+(`env/main.ios.json`, `env/main.android.json`, checked 2026-12-10) it is `false`:
+the wallet then refuses with "Response POST URLs must use HTTPS." and sends
+nothing. Use a build with the flag set, put an HTTPS tunnel or proxy in front of
+the tool and set `PUBLIC_ORIGIN` to it, or use the `redirect` response option,
+which works over http (the phone's browser opens the address).
+
+**Who can make the tool sign.** The page and the make/check routes answer only
+the local machine. They also refuse a request whose `Host` header is not
+`127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` (stops DNS rebinding),
+and an API request whose `Origin` or `Sec-Fetch-Site` header shows another web
+page. So a web page open in a browser on the same machine cannot make the tool
+sign. Callers without those headers (`curl`, scripts) still work.
 
 ## Library pins
 
