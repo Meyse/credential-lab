@@ -36,7 +36,11 @@ async function compare(m: Manifest, oldClient: any): Promise<string[]> {
   if (!old.toBuffer().equals(fresh.toBuffer())) issues.push("request bytes differ after old-library round trip");
   if (old.toWalletDeeplinkUri() !== m.deeplink) issues.push("old library re-encodes a different deeplink");
   if (!old.getRawDataSha256().equals(fresh.getRawDataSha256())) issues.push("old library computes a different request hash");
-  if (JSON.stringify(old.toJson()) !== JSON.stringify(fresh.toJson())) issues.push("request JSON (toJson) differs between versions");
+  const toJson = (r: any): { ok: string } | { err: string } => { try { return { ok: JSON.stringify(r.toJson()) }; } catch (e) { return { err: (e as Error).message }; } };
+  const oj = toJson(old); const nj = toJson(fresh);
+  if ("err" in oj && "err" in nj && oj.err === nj.err) issues.push(`NOTE both versions: GenericRequest.toJson() throws "${oj.err}" (binary and deeplink round trips are unaffected)`);
+  else if ("err" in oj || "err" in nj) issues.push(`toJson() throws in only one version: old=${"err" in oj ? oj.err : "ok"} new=${"err" in nj ? nj.err : "ok"}`);
+  else if (oj.ok !== nj.ok) issues.push("request JSON (toJson) differs between versions");
   const oldSigOk = await oldClient.verifyGenericRequest(old).catch((e: Error) => { issues.push(`old verusid-ts-client threw on verifyGenericRequest: ${e.message}`); return null; });
   if (oldSigOk === false) issues.push("old verusid-ts-client says the request signature is invalid");
 
@@ -44,8 +48,8 @@ async function compare(m: Manifest, oldClient: any): Promise<string[]> {
     const d = old.details[0];
     if (!(d instanceof OLD.UserDataRequestOrdinalVDXFObject)) issues.push("old library does not read the detail as a UserDataRequest");
     else {
-      if (!d.data.requestType.eq(OLD.UserDataRequestDetails.CREDENTIAL)) issues.push(`wallet validator today accepts only requestType CREDENTIAL; this request uses ${d.data.requestType.toString()} (ATTESTATION)`);
-      if (!d.data.dataType.eq(OLD.UserDataRequestDetails.FULL_DATA)) issues.push("wallet validator today accepts only dataType FULL_DATA; this request is PARTIAL_DATA");
+      if (!d.data.requestType.eq(OLD.UserDataRequestDetails.CREDENTIAL)) issues.push(`WALLET validator today accepts only requestType CREDENTIAL; this request uses ${d.data.requestType.toString()} (ATTESTATION)`);
+      if (!d.data.dataType.eq(OLD.UserDataRequestDetails.FULL_DATA)) issues.push("WALLET validator today accepts only dataType FULL_DATA; this request is PARTIAL_DATA");
     }
     return issues;
   }
@@ -84,11 +88,12 @@ async function main() {
   const manifests = listManifests();
   let flagged = 0;
   for (const m of manifests) {
-    const issues = await compare(m, oldClient);
-    if (issues.length) flagged++;
-    console.log(`${issues.length ? "DIFF" : "same"} ${m.id}`);
+    const issues = await compare(m, oldClient).catch((e: Error) => [`check stopped: ${e.message}`]);
+    const diffs = issues.filter((i) => !i.startsWith("NOTE") && !i.startsWith("WALLET"));
+    if (diffs.length) flagged++;
+    console.log(`${diffs.length ? "DIFF" : "same"} ${m.id}`);
     for (const i of issues) console.log(`      ${i}`);
   }
-  console.log(`${manifests.length} outputs compared, ${flagged} with differences`);
+  console.log(`${manifests.length} outputs compared, ${flagged} read differently by the wallet's library versions (NOTE = same in both versions, WALLET = today's wallet rules, not a library difference)`);
 }
 main().catch((e: Error) => { console.error(e.message); process.exitCode = 1; });
