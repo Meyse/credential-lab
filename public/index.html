@@ -77,7 +77,11 @@
       <div class="row"><label for="ask">Request</label><select id="ask"></select></div>
       <div class="two">
         <div class="row"><label for="signer">Requesting identity</label><select id="signer"></select></div>
-        <div class="row"><label for="datatype">Data type</label><select id="datatype"><option value="PARTIAL_DATA">Partial data</option><option value="FULL_DATA">Full data</option></select></div>
+        <div class="row"><label for="variant">Variant</label><select id="variant">
+          <option value="CREDENTIAL FULL_DATA">Credential, full data (today's wallet accepts)</option>
+          <option value="ATTESTATION FULL_DATA">Attestation, full data (today's wallet refuses)</option>
+          <option value="ATTESTATION PARTIAL_DATA">Attestation, partial data (today's wallet refuses)</option>
+        </select></div>
       </div>
       <button class="primary" type="submit">Make request</button>
       <div class="status" id="ask-status"></div>
@@ -146,7 +150,8 @@ $("offer-form").onsubmit = async (e) => {
 $("ask-form").onsubmit = async (e) => {
   e.preventDefault();
   $("ask-status").className = "status"; $("ask-status").textContent = "Signing…";
-  try { const m = await post("/api/ask", { template: $("ask").value, signer: $("signer").value, dataType: $("datatype").value }); $("ask-status").textContent = ""; showResult($("ask-result"), m); }
+  const [requestType, dataType] = $("variant").value.split(" ");
+  try { const m = await post("/api/ask", { template: $("ask").value, signer: $("signer").value, requestType, dataType }); $("ask-status").textContent = ""; showResult($("ask-result"), m, m.walletAccepts ? "Today's wallet accepts this request." : "Today's wallet refuses this request: it accepts only Credential with full data."); }
   catch (err) { $("ask-status").className = "status bad"; $("ask-status").textContent = err.message; }
 };
 document.querySelectorAll(".tabs button").forEach((b) => (b.onclick = () => {
@@ -164,7 +169,7 @@ document.querySelectorAll(".tabs button").forEach((b) => (b.onclick = () => {
     el("input", { type: "radio", name: "case", value: c.id, checked: i === 0 }),
     c.id === "none" ? "Good" : c.id[0].toUpperCase() + c.id.slice(1).replace(/-/g, " "))));
   $("ask").replaceChildren(...options.asks.map((a) => el("option", { value: a.id, textContent: a.title })));
-  $("ask").onchange = () => { const a = options.asks.find((x) => x.id === $("ask").value); fillIdentities($("signer"), a.defaultSigner); $("datatype").value = a.ask.dataType; };
+  $("ask").onchange = () => { const a = options.asks.find((x) => x.id === $("ask").value); fillIdentities($("signer"), a.defaultSigner); $("variant").value = `${a.ask.requestType} ${a.ask.dataType}`; };
   $("ask").onchange();
   renderTemplate();
 })();

@@ -4,8 +4,11 @@ A local tool that makes signed **test** credentials, passes and data requests on
 **VRSCTEST** and gives each one as a QR code and a `verus://` deeplink. Use it to
 test how a wallet receives, shows and shares credentials.
 
-VRSCTEST only. The tool refuses to run when the daemon is not VRSCTEST. All names
-and values are test data. Issuer display names say "TEST … (not real)".
+VRSCTEST only. The tool refuses to run when the daemon is not VRSCTEST: the only
+way to get the RPC credentials (`src/rpc.ts`) first asks the daemon for its chain
+and stops unless it is VRSCTEST, so no RPC path (make, check, compat, the server)
+can skip the check. All names and values are test data. Issuer display names say
+"TEST … (not real)".
 
 ## Start
 
@@ -29,14 +32,15 @@ at run time. It never prints or stores them.
 | --- | --- |
 | `pnpm start` | Server and page. Binds to `127.0.0.1:8790` (`HOST`, `PORT`). |
 | `pnpm make --template <id> [--recipient <id>] [--issuer <id>] [--bad <case>] [--set KEY=value]` | Makes one credential or pass without the page. |
-| `pnpm make --ask <id> [--data-type FULL_DATA\|PARTIAL_DATA]` | Makes one data request. |
-| `pnpm make --all [--recipient <id>]` | Every template, every bad case, every request in both data types. |
+| `pnpm make --ask <id> [--request-type CREDENTIAL\|ATTESTATION] [--data-type FULL_DATA\|PARTIAL_DATA]` | Makes one data request. |
+| `pnpm make --all [--recipient <id>]` | Every template, every bad case, every request in its three variants. |
 | `pnpm check [--id <output id>]` | Proves each output (see below). Exit code 1 if any output is not as expected. |
-| `pnpm compat` | Reads every output with the wallet's installed library versions and reports differences. |
+| `pnpm compat` | Reads every output with the wallet's installed library versions, runs the wallet's own validator files on it, and reports accept or reject per output. Exit code 1 on any difference, unexpected verdict or error. |
 | `pnpm pins` | Reports when a pinned Verus library commit is behind the remote head. |
 | `pnpm test` | Offline unit tests (no daemon). |
 
-Each output goes to `out/<id>/`: `manifest.json`, `deeplink.txt`, `qr.png` and,
+`--bad` (and `badCase` in the API) takes only the names in the bad-case table; any
+other value fails with a clear message. Each output goes to `out/<id>/`: `manifest.json`, `deeplink.txt`, `qr.png` and,
 for credentials, `data.hex` (the hosted data). `out/` is not committed.
 
 ## What each template makes
@@ -45,8 +49,10 @@ Every credential and pass is an **attestation**, the format Valu's "Create
 Attestation" tab makes:
 
 1. The issuer signs the field leaves as an MMR with daemon `signdata`
-   (`createmmr: true`, one `mmrdata` entry per field, keyed by its VDXF key,
-   random salt per leaf). Signing is free; no transaction.
+   (`createmmr: true`, one `mmrdata` entry per field, random salt per leaf).
+   Each entry is **nested**: `{vdxfdata: {DataDescriptor: {label: <VDXF key>,
+   mimetype, objectdata}}}`, so the key is inside the signed leaf bytes (see
+   "Field binding" below). Signing is free; no transaction.
 2. The hosted data is one `DataDescriptor` (no mimetype) whose object data is a
    `VdxfUniValue` of `[MMRDescriptor, SignatureData]`. It is served as hex text at
    `<origin>/data/<id>`. The wallet hex-decodes it and checks its SHA-256.
@@ -78,23 +84,44 @@ to the test wallet's identity.
 
 ### Data requests (the other direction)
 
-Signed `GenericRequest` with one `UserDataRequest`, `requestType = ATTESTATION`,
-`encryptResponseToAddress` = the first Sapling address in the daemon wallet.
+Signed `GenericRequest` with one `UserDataRequest`, `encryptResponseToAddress` =
+the first Sapling address in the daemon wallet. When the daemon wallet has no
+Sapling address, making a request fails with a clear message (the tool does not
+add one).
 
-| Request | Search keys | Default data type |
-| --- | --- | --- |
-| `prove-18` | `IDENTITY_OVER18` | partial (requested key `IDENTITY_OVER18`) |
-| `first-last-name` | `IDENTITY_FIRSTNAME`, `IDENTITY_LASTNAME` | partial (both as requested keys) |
-| `whole-driving-licence` | `IDENTITY_DRIVINGLICENCE` | full |
+| Request | Answered by | Search keys | Requested keys (partial variant) |
+| --- | --- | --- | --- |
+| `prove-18` | `humanpass` | `IDENTITY_OVER18` | `IDENTITY_OVER18` |
+| `first-last-name` | `uk-passport` (any credential with names) | `IDENTITY_FIRSTNAME`, `IDENTITY_LASTNAME` | the same two |
+| `whole-driving-licence` | `uk-driving-licence` | `IDENTITY_DRIVINGLICENCE_IDNUMBER` | first name, last name, licence date of birth, licence number |
 
-The page and `--data-type` switch each request between full and partial data.
+Every key is a leaf of the credential that answers the request; a unit test and
+`pnpm check` prove it for every request and variant. Today's wallet matches a
+credential on the first search key only.
+
+Each request comes in three variants. The page labels them the same way.
+
+| Variant | Today's wallet |
+| --- | --- |
+| `CREDENTIAL` + `FULL_DATA` (default) | **accepts** |
+| `ATTESTATION` + `FULL_DATA` | refuses: "Only credential user data requests are supported on mobile." |
+| `ATTESTATION` + `PARTIAL_DATA` | refuses (same message) |
+
+`pnpm compat` runs the wallet's own validator files on each request and prints
+the verdict. Each manifest records `walletAccepts`.
+
+Known gap (read from wallet source, not run on a device): the wallet validator
+requires each search value to be a binary `Buffer`, but the wallet's matcher
+(`userDataRequestDetailsHandler.js`) matches a credential only when the value is
+`""` or equals the leaf text. So a request that today's validator accepts may
+still find no stored credential.
 
 ### Bad cases
 
 | Case | What changes | `check` must report |
 | --- | --- | --- |
 | `expired` | issue date two years ago, expiry yesterday | fail: `expired` |
-| `wrong-recipient` | the recipient leaf names `alice@`, the request constraint names the recipient | fail: `recipient-mismatch` |
+| `wrong-recipient` | the recipient leaf names `alice@` (or `test3@` when the recipient is `alice@`), the request constraint names the recipient | fail: `recipient-mismatch` |
 | `broken-signature` | one byte of the issuer signature flipped (data hash matches the broken data) | fail: `credential-signature-invalid` |
 | `wrong-hash` | the data hash in the deeplink has one byte flipped | fail: `data-hash-mismatch` |
 | `long-names` | first name 131 and last name 167 characters | pass (stress case) |
@@ -103,14 +130,30 @@ The page and `--data-type` switch each request between full and partial data.
 
 ## What `check` proves
 
-For each output: parse the deeplink back (and re-encode it to the same string);
-verify the request signature with `verusid-ts-client` **and** daemon
-`verifysignature`; fetch the hosted data (HTTP, else the local copy); re-compute
-its SHA-256 and compare it with the hash in the deeplink; parse the MMR and
-signature; verify the issuer signature over the MMR root with the library
-**and** daemon `verifysignature`; re-compute the MMR root from the hosted leaves
-and salts (daemon `signdata`, free); check the required labels, that the
-recipient leaf equals the request's `REQUIRED_ID` recipient, and the expiry date.
+A good output must give no failure reason. A bad case must fail for exactly its
+intended reason and for no other. A verifier that throws or errors gives
+`verifier-error:*`, never a signature verdict.
+
+For each output: `deeplink.txt` and the decoded `qr.png` equal the manifest's
+deeplink; parse the deeplink back (and re-encode it to the same string); verify
+the request signature with `verusid-ts-client` **and** daemon `verifysignature`.
+
+For a credential or pass: the URL in the deeplink equals the manifest's; fetch the
+hosted data over HTTP (any answer but 200 fails; only when the server is not
+running does it read the local copy); re-compute its SHA-256 and compare it with
+the hash in the deeplink; parse the MMR and signature; verify the issuer
+signature over the MMR root with the library **and** daemon `verifysignature`;
+check the stored leaf-hash vector the way the wallet does (`validateMmr.js`:
+one hash per leaf, each equal to SHA-256 of leaf bytes + salt, root built from
+the hashes equal to the stored root); re-compute the root with daemon `signdata`
+(free); every leaf is nested (key signed); the required labels; a pass has its
+`pass.kind` leaf; the recipient leaf equals the request's `REQUIRED_ID`
+recipient; the expiry date.
+
+For a data request: the request is valid, it has an encryption address, every
+search and requested key is a leaf of the credential that answers it, and a
+partial request names at least one requested key.
+
 It also re-derives every test key with `getvdxfid`.
 
 ## Provisional choices
@@ -131,8 +174,31 @@ These have no agreed format yet. Each lives in one module.
   reads the plain one, so the tool does not encrypt.
 - **Recipient leaf** holds the recipient i-address; **attestor leaf** holds the
   issuer's fully qualified name (as Valu's tab does).
-- **Request templates** use `requestType ATTESTATION`. Today's wallet validator
-  accepts only `CREDENTIAL` + `FULL_DATA` (see `pnpm compat`).
+- **Request variants**: `CREDENTIAL` + `FULL_DATA` is the default because today's
+  wallet accepts only that. The `ATTESTATION` variants stay for the planned
+  wallet support.
+
+## Field binding
+
+The daemon's MMR hashes each leaf as `SHA256(objectdata + salt)`. The leaf's
+`label` (the VDXF key) and `mimetype` are **not** part of that hash. With the flat
+`mmrdata` shape (`{label, mimetype, message}`, the shape Valu's generator uses) a
+leaf shared on its own (for example "over 18") proves the value and the issuer,
+but not which field the value belongs to: the key can be changed without
+breaking the proof.
+
+`signdata` also takes a nested entry: `{vdxfdata: {DataDescriptor: {label,
+mimetype, objectdata}}}`. Its leaf bytes are the serialized inner DataDescriptor,
+so the key and mimetype are inside the hash. Tested on VRSCTEST for text and
+`image/png` leaves. Today's wallet reads both shapes: the share and display paths
+look for the nested DataDescriptor first and fall back to the flat one, and some
+paths (`ViewAttestation`, `LoginReceiveAttestation`, `LoginShareAttestation`) read
+only the nested shape. `validateMmr.js` works on any leaf bytes. `pnpm compat`
+runs it on every output. So the tool signs nested leaves, and `check` fails an
+output with a flat leaf (`leaf-key-not-signed`).
+
+Open question for Valu: should every issuer (Valu's generator included) use the
+nested shape, and should the wallet refuse flat leaves in partial shares?
 
 ## Derived test keys
 
@@ -178,6 +244,13 @@ of the signed request, so set the origin **before** you make the output.
 | iOS simulator on this Mac | `pnpm start` | Default origin `http://127.0.0.1:8790` works. |
 | Android emulator | `PUBLIC_ORIGIN=http://10.0.2.2:8790 pnpm start` | `10.0.2.2` is the host loopback inside the emulator. Emulator on another machine: use `adb reverse tcp:8790 tcp:8790` and the default origin, or a LAN origin as below. |
 | Physical phone on the LAN | `HOST=0.0.0.0 PUBLIC_ORIGIN=http://<mac-lan-ip>:8790 pnpm start` | Only `GET /data/<id>` answers other machines; the page and make/check routes answer only `127.0.0.1`. |
+
+The page and the make/check routes also refuse a request whose `Host` header is
+not `127.0.0.1:<port>`, `localhost:<port>` or `[::1]:<port>` (stops DNS
+rebinding), and an API request whose `Origin` or `Sec-Fetch-Site` header shows
+another web page. So a web page open in a browser on this Mac cannot make the
+tool sign. Callers without those headers (`curl`, scripts) still work. Open the
+page at `http://127.0.0.1:8790`.
 
 The wallet may refuse plain `http://` URLs outside development builds. If so, put
 an HTTPS tunnel or proxy in front of `/data/` only, and set `PUBLIC_ORIGIN` to it.
