@@ -22,7 +22,7 @@ const compact = (a: string) => CompactIAddressObject.fromAddress(a, "VRSCTEST");
 
 /** A share request as make.ts writes it (unsigned here: the request signature is not what these tests prove). */
 function shareRequest(id: string, opts: { encryptTo?: boolean } = {}) {
-  const keys = askKeys("prove-18", "FULL_DATA");
+  const keys = askKeys("prove-21", "FULL_DATA");
   const request = new GenericRequest({
     flags: GenericRequest.FLAG_IS_TESTNET, requestID: newRequestId("test"), createdAt: new BigNumber(1_800_000_000),
     details: userDataDetails({ requestType: "CREDENTIAL", dataType: "FULL_DATA", keys: keys.search }),
@@ -30,7 +30,7 @@ function shareRequest(id: string, opts: { encryptTo?: boolean } = {}) {
   } as any);
   request.setFlags();
   const manifest: Manifest = {
-    id, type: "ask", template: "prove-18", badCase: "none", expected: { pass: true }, issuer: ISSUER, deeplink: request.toWalletDeeplinkUri(),
+    id, type: "ask", template: "prove-21", badCase: "none", expected: { pass: true }, issuer: ISSUER, deeplink: request.toWalletDeeplinkUri(),
     createdAt: 1, deeplinkChars: 0, requestType: "CREDENTIAL", dataType: "FULL_DATA", response: "post", responseUrl: `http://127.0.0.1:8790/response/${id}`,
     requestID: request.requestID!.toIAddress(), requestHash: request.getRawDataSha256().toString("hex"), ...(opts.encryptTo ? { encryptTo: "zs1test" } : {}),
   };
@@ -62,7 +62,7 @@ const fakeDaemon = (over: Partial<ResponseDaemon> = {}): ResponseDaemon => ({
   decrypt: async () => { throw new Error("no key"); },
   checkCredential: async () => ({ reasons: [], notes: [], issuer: ISSUER, leaves: [
     { key: RECIPIENT_KEY(), mimetype: "text/plain", message: SIGNER, salt: "", keySigned: true },
-    { key: askKeys("prove-18", "FULL_DATA").search[0], mimetype: "text/plain", message: "true", salt: "", keySigned: true },
+    { key: askKeys("prove-21", "FULL_DATA").search[0], mimetype: "text/plain", message: "HumanPass", salt: "", keySigned: true },
   ] }),
   ...over,
 });
@@ -77,7 +77,7 @@ describe("share response", () => {
     expect(r.allPass).toBe(true);
     expect(r.signer).toEqual({ address: SIGNER, name: "TestAlice.VRSCTEST@" });
     expect(r.encryption).toBe("not-encrypted");
-    expect(r.credentials[0].fields.find((f) => f.label === "Over 18")?.value).toBe("true");
+    expect(r.credentials[0].fields.find((f) => f.label === "Attestation name")?.value).toBe("HumanPass");
   });
 
   it("fails a response that answers another request", async () => {

@@ -110,11 +110,11 @@ export const TEMPLATES: Template[] = [
     ],
   },
   {
-    id: "humanpass", kind: "pass", title: "HumanPass (test)",
+    id: "humanpass", kind: "pass", title: "HumanPass",
     issuerName: "TEST HumanPass Issuer (not real)", defaultIssuer: VERIFICATION, validYears: 1,
     fields: [
+      // The leaves of the real HumanPass (Valu's testnet issuer): real human and over 21, nothing else.
       { ref: "pass.realhuman", label: "Real human", value: "true" },
-      { ref: "IDENTITY_OVER18", label: "Over 18", value: "true" },
       { ref: "IDENTITY_OVER21", label: "Over 21", value: "true" },
     ],
   },

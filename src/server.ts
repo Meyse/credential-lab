@@ -2,6 +2,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { ageSessionOutcome, startAgeSession } from "./age-demo.js";
 import { ASKS } from "./asks.js";
 import { checkManifest } from "./check.js";
 import { HOST, PORT, PUBLIC_ORIGIN, ROOT, OUT_DIR } from "./config.js";
@@ -48,6 +49,8 @@ const publicFile = (name: string, type: string) => (res: http.ServerResponse) =>
 const PUBLIC_FILES: Record<string, (res: http.ServerResponse) => void> = {
   "/result.js": publicFile("result.js", "text/javascript; charset=utf-8"),
   "/result.css": publicFile("result.css", "text/css; charset=utf-8"),
+  "/demo/age.css": publicFile("age.css", "text/css; charset=utf-8"),
+  "/demo/age.js": publicFile("age.js", "text/javascript; charset=utf-8"),
 };
 
 /**
@@ -109,6 +112,10 @@ export async function handler(req: http.IncomingMessage, res: http.ServerRespons
     const refused = refuseCaller(req, url.pathname.startsWith("/api/") || req.method !== "GET");
     if (refused) return json(res, 403, { error: refused });
     if (req.method === "GET" && url.pathname === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); return void res.end(page()); }
+    if (req.method === "GET" && url.pathname === "/demo/age") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }); return void res.end(fs.readFileSync(path.join(ROOT, "public", "age.html"))); }
+    if (req.method === "POST" && url.pathname === "/api/age/session") return json(res, 200, await startAgeSession());
+    const ageState = /^\/api\/age\/state\/([a-z0-9-]+)$/.exec(url.pathname);
+    if (req.method === "GET" && ageState) return json(res, 200, await ageSessionOutcome(ageState[1]));
     const qr = /^\/out\/([a-z0-9-]+)\/qr\.png$/.exec(url.pathname);
     if (req.method === "GET" && qr) {
       const file = path.join(OUT_DIR, qr[1], "qr.png");

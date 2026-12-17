@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kestrel Row · Small-batch spirits</title>
+<link rel="stylesheet" href="/demo/age.css">
+</head>
+<body class="locked">
+<header class="site-head">
+  <a class="brand" href="/demo/age" aria-label="Kestrel Row"><span class="mark" aria-hidden="true"></span>Kestrel Row</a>
+  <nav aria-label="Shop"><a href="/demo/age">Whisky</a><a href="/demo/age">Gin</a><a href="/demo/age">Rum</a><a href="/demo/age">Gift sets</a></nav>
+  <div class="head-end"><span class="pill" id="pill" hidden><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>HumanPass checked</span><a href="/demo/age" class="cart">Basket (0)</a></div>
+</header>
+
+<main id="site" inert>
+  <section class="hero">
+    <h1>Spirits from small distilleries</h1>
+    <p>Single-barrel whisky, coastal gin and aged rum, delivered in two days.</p>
+    <a class="hero-btn" href="/demo/age">Shop the autumn release</a>
+  </section>
+  <section class="grid" aria-label="Autumn release">
+    <article class="item"><svg viewBox="0 0 120 160" aria-hidden="true"><rect x="48" y="6" width="24" height="26" rx="4" fill="#33403a"/><path d="M44 34h32l8 18v92a8 8 0 0 1-8 8H44a8 8 0 0 1-8-8V52z" fill="#b7793a"/><rect x="42" y="78" width="36" height="42" rx="3" fill="#f6f4ef"/></svg><h2>Rye Reserve 12</h2><p>70 cl · 46%</p><strong>£58</strong></article>
+    <article class="item"><svg viewBox="0 0 120 160" aria-hidden="true"><rect x="50" y="6" width="20" height="30" rx="4" fill="#1d2024"/><path d="M46 38h28l10 14v92a8 8 0 0 1-8 8H44a8 8 0 0 1-8-8V52z" fill="#7fa7a0"/><rect x="42" y="78" width="36" height="42" rx="3" fill="#f6f4ef"/></svg><h2>Coastal Gin</h2><p>70 cl · 42%</p><strong>£34</strong></article>
+    <article class="item"><svg viewBox="0 0 120 160" aria-hidden="true"><rect x="48" y="6" width="24" height="26" rx="4" fill="#6b2d2d"/><path d="M44 34h32l8 18v92a8 8 0 0 1-8 8H44a8 8 0 0 1-8-8V52z" fill="#7a3f22"/><rect x="42" y="78" width="36" height="42" rx="3" fill="#f6f4ef"/></svg><h2>Barrel Amber Rum</h2><p>70 cl · 40%</p><strong>£46</strong></article>
+    <article class="item"><svg viewBox="0 0 120 160" aria-hidden="true"><rect x="50" y="6" width="20" height="30" rx="4" fill="#33403a"/><path d="M46 38h28l10 14v92a8 8 0 0 1-8 8H44a8 8 0 0 1-8-8V52z" fill="#a9b8a0"/><rect x="42" y="78" width="36" height="42" rx="3" fill="#f6f4ef"/></svg><h2>Juniper Dry</h2><p>70 cl · 44%</p><strong>£38</strong></article>
+    <article class="item"><svg viewBox="0 0 120 160" aria-hidden="true"><rect x="48" y="6" width="24" height="26" rx="4" fill="#1d2024"/><path d="M44 34h32l8 18v92a8 8 0 0 1-8 8H44a8 8 0 0 1-8-8V52z" fill="#4a3b2e"/><rect x="42" y="78" width="36" height="42" rx="3" fill="#f6f4ef"/></svg><h2>Smoked Malt</h2><p>70 cl · 48%</p><strong>£64</strong></article>
+    <article class="item"><svg viewBox="0 0 120 160" aria-hidden="true"><rect x="50" y="6" width="20" height="30" rx="4" fill="#b7793a"/><path d="M46 38h28l10 14v92a8 8 0 0 1-8 8H44a8 8 0 0 1-8-8V52z" fill="#c9a35a"/><rect x="42" y="78" width="36" height="42" rx="3" fill="#f6f4ef"/></svg><h2>Orchard Brandy</h2><p>50 cl · 40%</p><strong>£42</strong></article>
+  </section>
+</main>
+
+<div class="scrim" id="scrim">
+  <section class="card" role="dialog" aria-modal="true" aria-labelledby="title" id="card" tabindex="-1">
+    <div id="gate" class="step">
+      <h2 id="title">Age check</h2>
+      <p>You must be 21 or older to view this site.</p>
+      <div class="actions">
+        <button class="btn primary" id="start" type="button">Prove it with HumanPass</button>
+        <button class="btn quiet" id="upload" type="button">Upload an ID document</button>
+      </div>
+    </div>
+
+    <div id="scan" class="step" hidden>
+      <h2 tabindex="-1" id="scan-title">Scan with your wallet</h2>
+      <p>Scan this code to share your HumanPass.</p>
+      <div class="qr"><img id="qr" alt="QR code of the age check request" width="280" height="280"></div>
+      <p class="status" id="status" role="status"><span class="dot" aria-hidden="true"></span><span id="status-text">Waiting for your wallet</span></p>
+      <div class="links">
+        <a id="open" class="link" href="#">Open in wallet</a>
+        <button class="link" id="copy" type="button">Copy request</button>
+        <button class="link" id="back" type="button">Back</button>
+      </div>
+    </div>
+
+    <div id="done" class="step" hidden>
+      <span class="badge ok" aria-hidden="true"><svg viewBox="0 0 24 24" width="28" height="28"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <h2 tabindex="-1" id="done-title">You're in</h2>
+      <p>Age check complete.</p>
+      <ul class="facts" aria-label="What this site learned"><li>21 or older: Yes</li><li>Real human: Yes</li></ul>
+    </div>
+
+    <div id="refused" class="step" hidden>
+      <span class="badge no" aria-hidden="true"><svg viewBox="0 0 24 24" width="28" height="28"><path d="M7 7l10 10M17 7L7 17" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg></span>
+      <h2 tabindex="-1" id="refused-title">We can't let you in</h2>
+      <p id="refused-text"></p>
+      <div class="actions"><button class="btn primary" id="retry" type="button">Try again</button></div>
+    </div>
+  </section>
+</div>
+<script src="/demo/age.js"></script>
+</body>
+</html>

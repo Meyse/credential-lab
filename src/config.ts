@@ -13,3 +13,10 @@ export const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN?.trim() || `http://127.0
 
 export const DAEMON_CONF = process.env.VRSCTEST_CONF?.trim() ||
   path.join(os.homedir(), "Library", "Application Support", "Komodo", "vrsctest", "vrsctest.conf");
+
+/**
+ * Issuers whose HumanPass the age demo site accepts: i-addresses or names, comma separated (env AGE_ISSUERS).
+ * Default: verification@ (this tool's test issuer) and ValuAttestation@ (Valu's VRSCTEST issuer of the real HumanPass).
+ */
+export const AGE_ISSUERS = (process.env.AGE_ISSUERS?.trim() || "iLDXrgGXHxQRaQ9x7AAWKortf7T98YZ1Tn,iRausUgB2qZBkGg9ooE1VmbDApvGLi7AZg")
+  .split(",").map((s) => s.trim()).filter(Boolean);

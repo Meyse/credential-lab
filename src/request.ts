@@ -32,7 +32,8 @@ export function credentialOfferDetails(recipient: string, url: string, dataHash:
   return [auth, packet];
 }
 
-export type UserDataAsk = { requestType: "ATTESTATION" | "CREDENTIAL"; dataType: "FULL_DATA" | "PARTIAL_DATA"; keys: string[]; requestedKeys?: string[]; signer?: string };
+/** `keys`: search keys; `searchText`: the UTF-8 text a search key's leaf must hold (a key without text matches any value). */
+export type UserDataAsk = { requestType: "ATTESTATION" | "CREDENTIAL"; dataType: "FULL_DATA" | "PARTIAL_DATA"; keys: string[]; searchText?: Record<string, string>; requestedKeys?: string[]; signer?: string };
 
 export function userDataDetails(ask: UserDataAsk): GenericRequest["details"] {
   return [new UserDataRequestOrdinalVDXFObject({ data: new UserDataRequestDetails({
@@ -40,7 +41,7 @@ export function userDataDetails(ask: UserDataAsk): GenericRequest["details"] {
     requestType: UserDataRequestDetails[ask.requestType],
     dataType: UserDataRequestDetails[ask.dataType],
     requestID: newRequestId("credential-lab-ask"),
-    searchDataKey: ask.keys.map((k) => ({ [k]: Buffer.alloc(0) })),
+    searchDataKey: ask.keys.map((k) => ({ [k]: Buffer.from(ask.searchText?.[k] ?? "", "utf8") })),
     ...(ask.requestedKeys?.length ? { requestedKeys: ask.requestedKeys } : {}),
     ...(ask.signer ? { signer: compact(ask.signer) } : {}),
   }) })];

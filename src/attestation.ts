@@ -130,7 +130,7 @@ const require = createRequire(import.meta.url);
  * mmrhashes must be a VectorUint256 with one hash per leaf, each leaf hash must equal SHA256(objectdata + salt),
  * and the MMR built from those hashes must give the stored root. Returns the problems found.
  */
-export function leafHashProblems(mmr: any): string[] {
+export function leafHashProblems(mmr: any, partial = false): string[] {
   const { primitives } = require("verusid-ts-client");
   const vec = new primitives.VDXFData();
   vec.fromBuffer(Buffer.from(mmr.mmrHashes.objectdata));
@@ -140,11 +140,21 @@ export function leafHashProblems(mmr: any): string[] {
   if (count >= 253 || data.length !== 1 + 32 * count) return ["stored MMR hash vector has an unexpected size"];
   const hashes = Array.from({ length: count }, (_, i) => data.subarray(1 + 32 * i, 33 + 32 * i));
   const problems: string[] = [];
-  if (hashes.length !== mmr.dataDescriptors.length) problems.push(`stored MMR has ${hashes.length} hashes for ${mmr.dataDescriptors.length} leaves`);
-  mmr.dataDescriptors.forEach((d: any, i: number) => {
-    const h = createHash("sha256").update(Buffer.concat([Buffer.from(d.objectdata), Buffer.from(d.salt ?? [])])).digest();
-    if (!hashes[i] || !h.equals(hashes[i])) problems.push(`leaf ${i} hash differs from the stored MMR hash`);
-  });
+  const leafHash = (d: any) => createHash("sha256").update(Buffer.concat([Buffer.from(d.objectdata), Buffer.from(d.salt ?? [])])).digest();
+  if (partial) {
+    // A partial share holds only the shared leaves. Each one must be a different entry of the full hash vector.
+    const used = new Set<number>();
+    mmr.dataDescriptors.forEach((d: any, i: number) => {
+      const h = leafHash(d);
+      const at = hashes.findIndex((x, j) => !used.has(j) && x.equals(h));
+      if (at < 0) problems.push(`shared leaf ${i} is not an entry of the stored MMR hash vector`); else used.add(at);
+    });
+  } else {
+    if (hashes.length !== mmr.dataDescriptors.length) problems.push(`stored MMR has ${hashes.length} hashes for ${mmr.dataDescriptors.length} leaves`);
+    mmr.dataDescriptors.forEach((d: any, i: number) => {
+      if (!hashes[i] || !leafHash(d).equals(hashes[i])) problems.push(`leaf ${i} hash differs from the stored MMR hash`);
+    });
+  }
   const range = new primitives.MerkleMountainRange();
   for (const h of hashes) range.add(new primitives.MMRNode(h));
   const root = new primitives.MerkleMountainView(range).getRoot();

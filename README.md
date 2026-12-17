@@ -164,7 +164,7 @@ expiry date, card colour and logo, then the template fields.
 | `gym-membership` | credential | `test1@` | name, club, membership number, tier, home branch, photo |
 | `student-card` | credential | `test2@` | name, institution, student number, course, year, date of birth, photo |
 | `rail-card` | credential | `test3@` | name, railcard type, railcard number, date of birth |
-| `humanpass` | pass | `verification@` | real human, over 18, over 21 |
+| `humanpass` | pass | `verification@` | real human, over 21 (the leaves of Valu's real HumanPass; name `HumanPass`, type `pass/humanpass`) |
 | `gym-pass` | pass | `test1@` | club, access tier, valid for |
 | `student-pass` | pass | `test2@` | institution, valid for |
 
@@ -183,30 +183,26 @@ add one).
 
 | Request | Answered by | Search keys | Requested keys (partial variant) |
 | --- | --- | --- | --- |
-| `prove-18` | `humanpass` | `IDENTITY_OVER18` | `IDENTITY_OVER18` |
+| `prove-21` | `humanpass` | `ATTESTATION_NAME` = `HumanPass` | `IDENTITY_OVER21`, real human (`pass.realhuman`) |
 | `first-last-name` | `uk-passport` (any credential with names) | `IDENTITY_FIRSTNAME`, `IDENTITY_LASTNAME` | the same two |
 | `whole-driving-licence` | `uk-driving-licence` | `IDENTITY_DRIVINGLICENCE_IDNUMBER` | first name, last name, licence date of birth, licence number |
 
 Every key is a leaf of the credential that answers the request; a unit test and
-`pnpm check` prove it for every request and variant. Today's wallet matches a
-credential on the first search key only.
+`pnpm check` prove it for every request and variant. The wallet on `main` matches a
+credential on every search entry (an empty value matches any leaf value; a value matches the leaf text).
 
 Each request comes in three variants. The page labels them the same way.
 
-| Variant | Today's wallet |
+| Variant | Wallet on `main` |
 | --- | --- |
-| `CREDENTIAL` + `FULL_DATA` (default) | **accepts** |
-| `ATTESTATION` + `FULL_DATA` | refuses: "Only credential user data requests are supported on mobile." |
-| `ATTESTATION` + `PARTIAL_DATA` | refuses (same message) |
+| `CREDENTIAL` + `FULL_DATA` (default) | accepts |
+| `ATTESTATION` + `FULL_DATA` | accepts (redesigned share sheet) |
+| `ATTESTATION` + `PARTIAL_DATA` | accepts: only the requested fields leave the wallet |
 
 `pnpm compat` runs the wallet's own validator files on each request and prints
 the verdict. Each manifest records `walletAccepts`.
 
-Known gap (read from wallet source, not run on a device): the wallet validator
-requires each search value to be a binary `Buffer`, but the wallet's matcher
-(`userDataRequestDetailsHandler.js`) matches a credential only when the value is
-`""` or equals the leaf text. So a request that today's validator accepts may
-still find no stored credential.
+A search value is UTF-8 text (`prove-21` searches the name `HumanPass`); the wallet validator requires a binary `Buffer` and its matcher (`matchAttestations.js`) compares the bytes with the leaf text.
 
 ### Bad cases
 
@@ -219,6 +215,24 @@ still find no stored credential.
 | `long-names` | first name 131 and last name 167 characters | pass (stress case) |
 | `many-fields` | 18 extra standard identity fields (about 30 data fields, 40 leaves) | pass (stress case) |
 | `no-photo` | no photo leaf | pass (stress case) |
+
+## Age demo site
+
+`/demo/age` (open it in a browser on the machine that runs the tool) is a fictional shop, Kestrel Row, behind an
+age check. "Prove it with HumanPass" starts a session: a signed `prove-21` request (`ATTESTATION` +
+`PARTIAL_DATA`, search `ATTESTATION_NAME` = `HumanPass`, requested fields over 21 and real human, response
+address `POST <PUBLIC_ORIGIN>/response/<session id>`), shown as a QR code, an "Open in wallet" link and a copy button.
+The page polls `/api/age/state/<session id>` and unlocks only when the response passes every check of "Share
+responses" (partial proof: issuer signature, MMR, shared fields = requested fields), one HumanPass was shared, its
+issuer is in the allow-list, and over 21 and real human both say `true`. The page learns nothing else.
+
+- Accepted issuers: `AGE_ISSUERS` (comma separated i-addresses or names). Default: `verification@` (this tool's
+  test issuer) and `ValuAttestation@` (Valu's VRSCTEST issuer of the real HumanPass).
+- One response per session; a response for another session or a replay fails the request ID and hash checks.
+- A real phone: `HOST=0.0.0.0 PUBLIC_ORIGIN=http://<lan-or-tailscale-name>:8790 pnpm start`. View the site on the
+  Mac at `http://127.0.0.1:8790/demo/age`; the phone only needs `PUBLIC_ORIGIN` (response address).
+- Test without Valu's server: `pnpm make --template humanpass`, then `pnpm respond --id <session id> --offer <offer id>`
+  (`--set IDENTITY_OVER21=false` for a refusal).
 
 ## Share responses
 

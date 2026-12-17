@@ -38,7 +38,8 @@ export type ResponseDaemon = {
   identityName(address: string): Promise<string | null>;
   /** Daemon `decryptdata` with the wallet's keys: returns the plaintext the descriptor's inner DataDescriptor holds. Throws when it cannot decrypt. */
   decrypt(descriptor: DataDescriptor): Promise<Buffer>;
-  checkCredential(packet: Buffer): Promise<CredentialVerdict>;
+  /** `requestedKeys`: set for a PARTIAL_DATA request. The credential is then proved as a partial share (check.ts checkPartialAttestation). */
+  checkCredential(packet: Buffer, requestedKeys?: string[]): Promise<CredentialVerdict>;
 };
 
 export class ResponseRefused extends Error {
@@ -127,13 +128,17 @@ const CREDENTIAL_CHECKS: [string, (r: string) => boolean][] = [
   ["Readable credential", (r) => r === "attestation-unparseable"],
   ["Issuer signature", (r) => r === "credential-signature-invalid" || r === "signature-hash-not-root" || r === "verifier-error:daemon" || r === "verifier-error:library"],
   ["Leaf hashes and MMR root", (r) => r === "leaf-hash-mismatch" || r === "leaf-mismatch" || r === "verifier-error:root"],
+  ["Shared fields are the requested fields", (r) => r === "shared-keys-differ"],
   ["Field keys signed", (r) => r === "leaf-key-not-signed"],
   ["Required labels", (r) => r.startsWith("missing-required-labels") || r === "pass-kind-missing"],
   ["Not expired", (r) => r === "expired"],
 ];
 
-function credentialChecks(v: CredentialVerdict): Check[] {
-  const checks = CREDENTIAL_CHECKS.map(([name, match]) => {
+/** A partial share cannot show these (the leaves are not shared), so they are not listed as passed. */
+const NOT_FOR_PARTIAL = ["Field keys signed", "Required labels", "Not expired"];
+
+function credentialChecks(v: CredentialVerdict, partial = false): Check[] {
+  const checks = CREDENTIAL_CHECKS.filter(([name]) => partial ? !NOT_FOR_PARTIAL.includes(name) : name !== "Shared fields are the requested fields").map(([name, match]) => {
     const hit = v.reasons.filter(match);
     return { name, pass: hit.length === 0, ...(hit.length ? { detail: hit.join(", ") } : {}) };
   });
@@ -190,19 +195,21 @@ export async function verifyResponse(bytes: Buffer, m: Manifest, via: "post" | "
     const answers = details.filter((d) => d instanceof DataResponseOrdinalVDXFObject) as DataResponseOrdinalVDXFObject[];
     if (!answers.length) checks.push({ name: "Shares a credential", pass: false, detail: `the details hold no DataResponse (${details.length} details)` });
     const wantDetailId = (detail?.data as any)?.requestID?.toIAddress();
-    const { search } = askKeys(m.template, m.dataType ?? "FULL_DATA");
+    const { search, requested } = askKeys(m.template, m.dataType ?? "FULL_DATA");
+    const partial = m.dataType === "PARTIAL_DATA";
     for (const a of answers) {
       const data = (a.data as any).data as DataDescriptor;
       const packet = data instanceof DataDescriptor ? data.toBuffer() : Buffer.alloc(0);
-      const v = await daemon.checkCredential(packet);
-      const cc = credentialChecks(v);
+      const v = await daemon.checkCredential(packet, partial ? requested : undefined);
+      const cc = credentialChecks(v, partial);
       const gotDetailId = (a.data as any).requestID?.toIAddress();
       cc.unshift({ name: "Answers the data request (detail request ID)", pass: gotDetailId === wantDetailId, detail: gotDetailId === wantDetailId ? undefined : `names ${gotDetailId ?? "no request ID"}, the data request is ${wantDetailId}` });
       if (v.leaves) {
         const recipient = v.leaves.find((l) => l.key === RECIPIENT_KEY())?.message;
-        cc.push({ name: "Issued to the signer", pass: !!signer && recipient === signer.address, detail: recipient === signer?.address ? undefined : `issued to ${recipient ?? "nobody"}` });
+        // A partial share holds the recipient leaf only when the request asks for it.
+        if (!partial || requested.includes(RECIPIENT_KEY())) cc.push({ name: "Issued to the signer", pass: !!signer && recipient === signer.address, detail: recipient === signer?.address ? undefined : `issued to ${recipient ?? "nobody"}` });
         const have = new Set(v.leaves.map((l) => l.key));
-        const missing = search.filter((k) => !have.has(k));
+        const missing = (partial ? requested : search).filter((k) => !have.has(k));
         cc.push({ name: "Has the requested keys", pass: missing.length === 0, detail: missing.length ? `missing ${missing.map(fieldLabel).join(", ")}` : undefined });
       }
       notes.push(...v.notes);

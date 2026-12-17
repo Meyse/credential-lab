@@ -120,15 +120,8 @@ async function recomputeRoot(issuer: string, decoded: ReturnType<typeof decodePa
   return r.mmrdescriptor.mmrroot.objectdata;
 }
 
-/**
- * Proves one attestation packet (hosted data, or the credential inside a share response): the issuer signature
- * over the MMR root (library and daemon, at the signature height), the stored leaf hashes the way the wallet checks
- * them, the root re-computed with the daemon, signed keys, required labels, pass kind and expiry.
- * Pushes failure reasons; returns the decoded packet, or null when it cannot be parsed. The caller checks the recipient.
- */
-export async function checkAttestation(bytes: Buffer, reasons: string[], notes: string[]): Promise<ReturnType<typeof decodePacket> | null> {
-  let decoded: ReturnType<typeof decodePacket>;
-  try { decoded = decodePacket(bytes); } catch (e) { reasons.push("attestation-unparseable"); notes.push((e as Error).message); return null; }
+/** The issuer signature over the MMR root, by the library and the daemon, at the signature height. Pushes failure reasons. */
+async function checkIssuerSignature(decoded: ReturnType<typeof decodePacket>, reasons: string[], notes: string[]): Promise<string> {
   const sig = decoded.signature;
   const sigB64 = sig.signatureAsVch.toString("base64");
   const root = Buffer.from(decoded.mmr.mmrRoot.objectdata).toString("hex");
@@ -141,6 +134,20 @@ export async function checkAttestation(bytes: Buffer, reasons: string[], notes: 
   }, reasons, notes);
   notes.push(`credential signature: library=${lib} daemon=${daemon}`);
   if (lib === false || daemon === false) reasons.push("credential-signature-invalid");
+  return root;
+}
+
+/**
+ * Proves one attestation packet (hosted data, or the credential inside a share response): the issuer signature
+ * over the MMR root (library and daemon, at the signature height), the stored leaf hashes the way the wallet checks
+ * them, the root re-computed with the daemon, signed keys, required labels, pass kind and expiry.
+ * Pushes failure reasons; returns the decoded packet, or null when it cannot be parsed. The caller checks the recipient.
+ */
+export async function checkAttestation(bytes: Buffer, reasons: string[], notes: string[]): Promise<ReturnType<typeof decodePacket> | null> {
+  let decoded: ReturnType<typeof decodePacket>;
+  try { decoded = decodePacket(bytes); } catch (e) { reasons.push("attestation-unparseable"); notes.push((e as Error).message); return null; }
+  const sig = decoded.signature;
+  const root = await checkIssuerSignature(decoded, reasons, notes);
 
   const hashProblems = leafHashProblems(decoded.mmr);
   if (hashProblems.length) { reasons.push("leaf-hash-mismatch"); notes.push(...hashProblems); }
@@ -156,6 +163,29 @@ export async function checkAttestation(bytes: Buffer, reasons: string[], notes: 
   const expiry = leaf(EXPIRY_KEY);
   if (!expiry || expiry < new Date().toISOString().slice(0, 10)) reasons.push("expired");
   notes.push(`leaves=${decoded.leaves.length} keysSigned=${decoded.leaves.every((l) => l.keySigned)} bytes=${bytes.length} photo=${decoded.leaves.some((l) => l.mimetype?.startsWith("image/")) ? "yes" : "no"}`);
+  return decoded;
+}
+
+/**
+ * Proves a PARTIAL_DATA credential (the shared leaves, the full hash vector and the issuer signature; contract section 4):
+ * the issuer signature over the root, every shared leaf is a different entry of the hash vector, the MMR built from the
+ * whole vector gives the root, and the shared keys are exactly the requested keys. It cannot re-compute the root
+ * (it has not all the leaves), and it checks neither expiry nor required labels (the leaves are not shared).
+ * A leaf with its key outside the signed bytes (a flat leaf, the shape Valu's issuer writes) is passed with a note.
+ */
+export async function checkPartialAttestation(bytes: Buffer, requestedKeys: string[], reasons: string[], notes: string[]): Promise<ReturnType<typeof decodePacket> | null> {
+  let decoded: ReturnType<typeof decodePacket>;
+  try { decoded = decodePacket(bytes); } catch (e) { reasons.push("attestation-unparseable"); notes.push((e as Error).message); return null; }
+  await checkIssuerSignature(decoded, reasons, notes);
+  const hashProblems = leafHashProblems(decoded.mmr, true);
+  if (hashProblems.length) { reasons.push("leaf-hash-mismatch"); notes.push(...hashProblems); }
+  const shared = decoded.leaves.map((l) => l.key);
+  if (shared.length !== requestedKeys.length || requestedKeys.some((k) => !shared.includes(k)) || new Set(shared).size !== shared.length) {
+    reasons.push("shared-keys-differ");
+    notes.push(`shared keys ${shared.join(", ") || "none"}, requested ${requestedKeys.join(", ")}`);
+  }
+  if (decoded.leaves.some((l) => !l.keySigned)) notes.push("shared leaves are flat: the issuer signs their values, not their keys");
+  notes.push(`shared leaves=${decoded.leaves.length} bytes=${bytes.length}`);
   return decoded;
 }
 

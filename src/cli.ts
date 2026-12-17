@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
 import { ASK_VARIANTS, ASKS } from "./asks.js";
 import { checkDerivedKeys, checkManifest } from "./check.js";
-import { BAD_CASES, listManifests, makeAsk, makeOffer, parseBadCase, readManifest } from "./make.js";
+import { BAD_CASES, listManifests, makeAsk, makeOffer, parseBadCase, readManifest, type Manifest } from "./make.js";
 import { parseResponseMode } from "./request.js";
 import { assertTestnet } from "./rpc.js";
 import { DEFAULT_RECIPIENT, TEMPLATES } from "./templates.js";
@@ -38,7 +38,11 @@ async function check(v: Record<string, any>) {
   await assertTestnet();
   const keyProblems = await checkDerivedKeys();
   console.log(keyProblems.length ? `DERIVED KEYS MISMATCH:\n  ${keyProblems.join("\n  ")}` : "derived keys: all match daemon getvdxfid");
-  const manifests = v.id?.length ? v.id.map(readManifest) : listManifests();
+  const all: Manifest[] = v.id?.length ? v.id.map(readManifest) : listManifests();
+  // Outputs of a request template that this tool no longer has (prove-18) cannot be checked: say so and skip them.
+  const retired = all.filter((m) => m.type === "ask" && !ASKS.some((a) => a.id === m.template));
+  if (retired.length) console.log(`skipped ${retired.length} output(s) of a request template that no longer exists: ${[...new Set(retired.map((m) => m.template))].join(", ")}`);
+  const manifests = all.filter((m) => !retired.includes(m));
   let wrong = keyProblems.length;
   for (const m of manifests) {
     const r = await checkManifest(m);

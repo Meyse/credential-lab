@@ -135,7 +135,7 @@ export async function makeAsk(input: AskInput) {
   await assertTestnet();
   const signer = await resolveId(input.signer || t.defaultSigner);
   const keys = askKeys(t.id, dataType);
-  const ask: UserDataAsk = { requestType, dataType, keys: keys.search, ...(keys.requested.length ? { requestedKeys: keys.requested } : {}) };
+  const ask: UserDataAsk = { requestType, dataType, keys: keys.search, searchText: keys.searchText, ...(keys.requested.length ? { requestedKeys: keys.requested } : {}) };
   const encryptTo = input.encryptTo ? assertSaplingAddress(input.encryptTo) : pickEncryptAddress(await rpc<string[]>("z_listaddresses"));
   const response = parseResponseMode(input.response);
   const id = `${t.id}-${requestType.toLowerCase()}-${dataType.toLowerCase().replace("_data", "")}-${randomBytes(4).toString("hex")}`;

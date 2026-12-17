@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as NEW from "verus-typescript-primitives";
 import { decodePacket } from "./attestation.js";
+import { walletAccepts } from "./asks.js";
 import { listManifests, readHostedHex, type Manifest } from "./make.js";
 import { verusIdClient } from "./rpc.js";
 import { loadWalletFile, WALLET, walletRequire } from "./wallet-code.js";
@@ -81,7 +82,8 @@ async function compare(m: Manifest, oldClient: any): Promise<string[]> {
   if (oldSigOk === false) issues.push("old verusid-ts-client says the request signature is invalid");
 
   const verdict = walletVerdict(old, m);
-  const want = m.type === "ask" ? m.walletAccepts === true : true;
+  // The rule decides, not the flag saved with an older output (older outputs were made when the wallet accepted less).
+  const want = m.type === "ask" ? walletAccepts({ requestType: m.requestType ?? "CREDENTIAL", dataType: m.dataType ?? "FULL_DATA" }) : true;
   issues.push(`${(verdict === "accept") === want ? "WALLET" : "WALLET-UNEXPECTED"} validators: ${verdict} (expected ${want ? "accept" : "reject"})`);
 
   if (m.type === "ask") {
