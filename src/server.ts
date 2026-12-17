@@ -60,15 +60,19 @@ const PUBLIC_FILES: Record<string, (res: http.ServerResponse) => void> = {
  * and an Origin or Sec-Fetch-Site header, when a browser sends one, must be this page's own origin.
  * Returns the reason to refuse, or null.
  */
-export function refuseCaller(req: http.IncomingMessage, api: boolean): string | null {
+export function refuseCaller(req: http.IncomingMessage, api: boolean, publicOrigin: string = PUBLIC_ORIGIN): string | null {
   if (!["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress ?? "")) return "local only";
   const port = req.socket.localPort;
   const names = ["127.0.0.1", "localhost", "[::1]"];
   const hosts = names.flatMap((n) => (port === 80 ? [n, `${n}:80`] : [`${n}:${port}`]));
-  if (!hosts.includes(req.headers.host ?? "")) return "foreign Host header";
+  // Behind a reverse proxy (tailscale serve) the socket is loopback but Host is the host of PUBLIC_ORIGIN.
+  let publicHost: string | null = null;
+  try { publicHost = new URL(publicOrigin).host; } catch { /* not a URL: only loopback passes */ }
+  const own = [...hosts.map((h) => `http://${h}`), ...(publicHost ? [new URL(publicOrigin).origin] : [])];
+  if (!hosts.includes(req.headers.host ?? "") && !(publicHost && req.headers.host === publicHost)) return "foreign Host header";
   if (!api) return null;
   const origin = req.headers.origin;
-  if (origin !== undefined && !hosts.some((h) => origin === `http://${h}`)) return "cross-origin request";
+  if (origin !== undefined && !own.includes(origin)) return "cross-origin request";
   const site = req.headers["sec-fetch-site"];
   if (site !== undefined && site !== "same-origin" && site !== "none") return "cross-site request";
   return null;

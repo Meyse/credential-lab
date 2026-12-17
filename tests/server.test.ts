@@ -35,6 +35,16 @@ describe("server guards", () => {
     expect(refuseCaller(fake("127.0.0.1", 8790), false)).toBe("foreign Host header");
     expect(refuseCaller(fake("127.0.0.1:8790", 8790), false)).toBeNull();
   });
+  it("accepts the host of PUBLIC_ORIGIN (tailscale serve proxy) and still refuses a foreign Host", () => {
+    const pub = "https://lab.example.ts.net:8447";
+    const fake = (host: string, extra: object = {}) => ({ socket: { remoteAddress: "127.0.0.1", localPort: 8790 }, headers: { host, ...extra } }) as any;
+    expect(refuseCaller(fake("lab.example.ts.net:8447"), false, pub)).toBeNull();
+    expect(refuseCaller(fake("lab.example.ts.net:8447", { origin: pub }), true, pub)).toBeNull();
+    expect(refuseCaller(fake("evil.example"), false, pub)).toBe("foreign Host header");
+    expect(refuseCaller(fake("lab.example.ts.net"), false, pub)).toBe("foreign Host header");
+    expect(refuseCaller(fake("lab.example.ts.net:8447", { origin: "https://evil.example" }), true, pub)).toBe("cross-origin request");
+    expect(refuseCaller(fake("lab.example.ts.net:8447"), false)).toBe("foreign Host header");
+  });
   it("answers a malformed request target with 400 and keeps running (finding 4)", async () => {
     expect(await raw("GET // HTTP/1.1")).toMatch(/^HTTP\/1.1 400/);
     expect((await fetch(`http://127.0.0.1:${port}/nope`)).status).toBe(404);

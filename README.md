@@ -231,8 +231,21 @@ issuer is in the allow-list, and over 21 and real human both say `true`. The pag
 - One response per session; a response for another session or a replay fails the request ID and hash checks.
 - A real phone: `HOST=0.0.0.0 PUBLIC_ORIGIN=http://<lan-or-tailscale-name>:8790 pnpm start`. View the site on the
   Mac at `http://127.0.0.1:8790/demo/age`; the phone only needs `PUBLIC_ORIGIN` (response address).
+- Demo through Tailscale HTTPS: see "Demo through Tailscale HTTPS" below.
 - Test without Valu's server: `pnpm make --template humanpass`, then `pnpm respond --id <session id> --offer <offer id>`
   (`--set IDENTITY_OVER21=false` for a refusal).
+
+### Demo through Tailscale HTTPS
+
+A release wallet refuses plain http response addresses. Serve the lab over the tailnet's HTTPS name (tailnet only):
+
+```
+/Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg --https=8447 http://127.0.0.1:8790
+PUBLIC_ORIGIN=https://<mac-name>.<tailnet>.ts.net:8447 pnpm start
+```
+
+Open `https://<mac-name>.<tailnet>.ts.net:8447/demo/age`. The server accepts the Host of `PUBLIC_ORIGIN` next to the
+loopback names (every other Host is refused). Links, the QR code and the response address use `PUBLIC_ORIGIN`.
 
 ## Share responses
 
